@@ -36,7 +36,7 @@ import { connectionSelection, selectConnection, sessionConnection, writeConnecti
 import type { ConnectionProtocol, ConnectionProtocolInfo } from './lib/connection.mjs';
 import { installToolRestrictions } from './lib/tool-restrictions.mjs';
 import { disposeRegexRunner, getRegexRunner } from './lib/regex-runner.mjs';
-import { createPresetModeController, modeCapability, readModeToolCatalog } from './lib/modes.mjs';
+import { createPresetModeController, modeCapability, readModeToolCatalog, readToolDefinitions, readToolSchemas } from './lib/modes.mjs';
 import {
   attributionHeaders, createDeepSeekChatAdapter, DEEPSEEK_CHAT_PROVIDER_ID, DeepSeekFileStore,
   deepSeekFilesIndexPath, resolveChatConnection, resolveRequestImageTarget,
@@ -881,7 +881,9 @@ const chatConnection = () => {
             ...(protocol === 'messages' ? { assistantPrefix: { active: false }, warnings: [...compiled.warnings, ...adapted.notes] } : {}) };
           const selection = connectionSelection(ctx, sessionId);
           const provider = selection.provider ?? connection?.provider ?? '';
-          const agentTools = ctx.agents?.get(sessionId)?.ctx?.tools?.schemas?.();
+          const agent = ctx.agents?.get(sessionId);
+          const scopedTools = agent?.ctx?.tools;
+          const agentTools = scopedTools?.schemas || scopedTools?.getAll ? readToolSchemas(scopedTools, agent) : undefined;
           const tools = filterTools(agentTools ?? [], effectiveToolPolicy(toolPolicySnapshot(current), sessionId, mode, agentTools));
           let callConfig: Record<string, unknown> = { provider, model: selection.model ?? '', reasoningEffort: selection.reasoningEffort ?? undefined };
           if (ctx.llm.resolveCallConfig && provider === DEEPSEEK_CHAT_PROVIDER_ID) {
@@ -1968,7 +1970,7 @@ export async function discoverModeToolCatalogs(ctx: PluginContext, modes: AgentM
       continue;
     }
     try {
-      if (!ctx.tools?.schemas) throw new Error('当前 DSH 未提供模式工具枚举服务');
+      if (!ctx.tools?.schemas && !ctx.tools?.getAll) throw new Error('当前 DSH 未提供模式工具枚举服务');
       if (ctx.agentPresets?.acquireScope) {
         // 0.1.7: lease the mode's scope, read it, release it again.
         const leased = await readModeToolCatalog(ctx, mode.id);
@@ -1976,7 +1978,7 @@ export async function discoverModeToolCatalogs(ctx: PluginContext, modes: AgentM
       } else if (ctx.agentPresets?.standingKeyFor) {
         // 0.1.6: a standing key the host keeps alive for the process.
         const scope = await ctx.agentPresets.standingKeyFor(mode.id);
-        assign(catalogs, mode.id, catalogFromTools(ctx.tools.schemas(scope)));
+        assign(catalogs, mode.id, catalogFromTools(readToolDefinitions(ctx.tools, scope)));
       } else {
         throw new Error('当前 DSH 未提供模式工具枚举服务');
       }
@@ -1991,7 +1993,8 @@ function liveToolCatalog(ctx: PluginContext, sessionId: string | undefined): Too
   if (!sessionId) return [];
   try {
     const agent = ctx.agents?.get?.(sessionId);
-    return agent?.ctx?.tools?.schemas ? catalogFromTools(agent.ctx.tools.schemas(agent)) : [];
+    const tools = agent?.ctx?.tools;
+    return tools?.schemas || tools?.getAll ? catalogFromTools(readToolDefinitions(tools, agent)) : [];
   } catch {
     return [];
   }

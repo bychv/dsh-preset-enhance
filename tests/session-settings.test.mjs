@@ -191,3 +191,39 @@ test('preparation bridge preserves no-argument assembly and reverses on reload',
   assert.deepEqual(await prompt.assemble(), {});
   assert.equal(calls, 2);
 });
+
+test('composable tool restrictions are in place before ToolStep capture and are released on unload', async () => {
+  const entries = [{ name: 'run_code' }], bindings = [{ name: 'read' }, { name: 'write' }];
+  let denied = new Set(), snapshot = toolPolicySnapshot({ modeToolPolicies: { ptc: { write: false } } });
+  const cleanups = [], listeners = new Map();
+  const tools = {
+    get() {}, getAll: () => entries,
+    selectRoot: () => ({ bindings: () => bindings.filter(tool => !denied.has(tool.name)) }),
+    restrict({ deny }) { denied = new Set(deny); return () => denied.clear(); },
+  };
+  const systemPrompt = { async assemble({ toolStep }) { return toolStep; } };
+  class Agent {
+    session = { id: 's' };
+    ctx = { tools };
+    async preStep(target, position) {
+      const toolStep = { target, position, names: this.ctx.tools.selectRoot().bindings().map(tool => tool.name) };
+      return systemPrompt.assemble({ agent: this, toolStep });
+    }
+  }
+  const live = new Agent(), later = new Agent();
+  const ctx = { tools, systemPrompt, agents: { list: () => [live] }, on: (name, fn) => listeners.set(name, fn), effect: fn => cleanups.push(fn()) };
+  let prepared = 0, captured = 0;
+  installToolRestrictions(ctx, () => snapshot, () => 'ptc', async () => { prepared++; }, () => { captured++; });
+  listeners.get('agent/created')({ agent: later });
+  assert.deepEqual(await live.preStep('next-turn', 1), { target: 'next-turn', position: 1, names: ['read'] });
+  snapshot = toolPolicySnapshot();
+  assert.deepEqual((await live.preStep('next-step', 2)).names, ['read', 'write']);
+  assert.deepEqual((await later.preStep('next-turn', 1)).names, ['read', 'write']);
+  assert.equal(prepared, 3);
+  assert.equal(captured, 3);
+  listeners.get('agent/disposed')({ agent: later });
+  assert.equal(Object.hasOwn(later, 'preStep'), false);
+  for (const dispose of cleanups.reverse()) dispose();
+  assert.equal(Object.hasOwn(live, 'preStep'), false);
+  assert.deepEqual([...denied], []);
+});

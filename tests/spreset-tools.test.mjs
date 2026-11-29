@@ -66,6 +66,29 @@ test('successful consumption generates body, skips all calls, preserves usage an
   const index=rows.find(c=>c.type==='block-start').index;assert.equal(index,rows.find(c=>c.type==='block-end').index);
 });
 
+test('composable registry omits disabled SPreset tools from declarations on the next step', async () => {
+  const definitions = new Map(), selection = { id: 'p', preset: preset() };
+  let enabled = false;
+  const tools = {
+    get: name => definitions.get(name), getAll: () => [...definitions.values()],
+    register(definition, options) {
+      assert.equal(options, undefined);
+      definitions.set(definition.name, definition);
+      return () => definitions.delete(definition.name);
+    },
+  };
+  const agent = { ctx: { tools } };
+  const manager = createSPresetTools({ effect() {} }, async () => selection, () => enabled);
+  await manager.prepare(agent);
+  assert.equal(definitions.size, 0);
+  enabled = true;
+  await manager.prepare(agent);
+  assert.equal(definitions.has('story_reply'), true);
+  enabled = false;
+  await manager.prepare(agent);
+  assert.equal(definitions.size, 0);
+});
+
 test('body remains streaming; hold/state and final flush share one output session',async()=>{
  const s=config();s.OutputPreprocessing.script='({buffer,final,state})=>final?{output:buffer+state.tail,hold:""}:{output:buffer.slice(0,-1),hold:buffer.slice(-1),state:{tail:"!"}}';
  const rows=await collect([{type:'block-start',index:0,blockType:'text'},{type:'text-delta',index:0,text:'AB'},{type:'block-end',index:0,block:{type:'text',text:'AB'}},finish('stop')],s);

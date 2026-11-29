@@ -56,7 +56,7 @@ flowchart TD
     DSH -->|工具执行后继续请求| REQUEST
 ```
 
-`src/lib/tool-restrictions.mts` 在 0.2.2 的 `tools.resolve` 前刷新 agent 工具限制，在不带 toolSet 的系统提示词组装前刷新旧版及预览范围。局部服务方法桥接保留 Cordis 调用方并随插件释放；模式工具通过 scope lease 识别。
+`src/lib/tool-restrictions.mts` 在宿主固定本步工具声明前刷新 Agent 工具限制和 SPreset 注册。旧版通过 `tools.resolve` 或系统提示词组装准备工具，DSH 0.2.3-alpha.3 在 Agent 的 `preStep` 前准备。桥接保留宿主调用方，随 Agent 或插件释放。工作台按模式和会话作用域枚举工具，PTC 目录还会读取所选注册器的绑定。出站工具仍以宿主本步的模型声明为准。
 
 工具执行守卫是独立的最后一道校验：即使历史中已有工具调用，或模型自行生成调用，也会检查当前工具策略。编辑器保留完整的工具目录，不会因某工具被关闭就让它从可编辑列表中消失。
 

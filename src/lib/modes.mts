@@ -110,6 +110,7 @@ export interface ModeLoaderLike {
 /** The tools surface this module uses. */
 export interface ModeToolsLike {
   schemas?(scope?: unknown): ToolSchemaRow[];
+  getAll?(scope?: unknown): readonly ToolSchemaRow[];
 }
 
 /** One live agent, read structurally. */
@@ -359,6 +360,25 @@ function rowsOf(value: unknown): ToolSchemaRow[] {
   return Array.isArray(value) ? value.filter(entry => typeof recordOf(entry).name === 'string') as ToolSchemaRow[] : [];
 }
 
+/** Model-facing schemas, excluding executable fields on newer tool definitions. */
+export function readToolSchemas(tools: ModeToolsLike | undefined, scope?: unknown): ToolSchemaRow[] {
+  if (tools?.schemas) return rowsOf(tools.schemas(scope));
+  if (tools?.getAll) return rowsOf(tools.getAll(scope)).map(({ name, description, parameters, deferLoading }) => ({
+    name, description, parameters, ...(deferLoading === true ? { deferLoading } : {}),
+  }));
+  throw new Error('当前 DSH 未提供工具枚举服务（tools.schemas 或 tools.getAll）');
+}
+
+/** PTC exposes only its transport as a model entry. Read the selected root's bindings for the editor. */
+export function readToolDefinitions(tools: ModeToolsLike, scope?: unknown): ToolSchemaRow[] {
+  if (tools.schemas) return readToolSchemas(tools, scope);
+  const entries = rowsOf(tools.getAll?.(scope));
+  if (!entries.some(tool => tool.name === 'run_code')) return entries;
+  const service = tools as ModeToolsLike & { selectRoot?(scope?: unknown): { bindings?(scope?: unknown): readonly ToolSchemaRow[] } };
+  const root = service.selectRoot?.(scope);
+  return [...entries, ...rowsOf(root?.bindings?.(scope))];
+}
+
 /**
  * Create the preset mode's registration controller.
  *
@@ -453,12 +473,12 @@ export async function readModeToolCatalog(host: ModeHostLike | undefined, modeId
   if (typeof service?.acquireScope !== 'function') {
     throw new Error('当前 DSH 未提供 agentPresets.acquireScope，无法读取模式工具目录。');
   }
-  if (typeof host?.tools?.schemas !== 'function') {
-    throw new Error('当前 DSH 未提供 tools.schemas，无法读取模式工具目录。');
+  if (!host?.tools?.schemas && !host?.tools?.getAll) {
+    throw new Error('当前 DSH 未提供工具枚举服务（tools.schemas 或 tools.getAll）');
   }
   const lease = await service.acquireScope(modeId);
   try {
-    return { modeId, scope: lease.key, tools: rowsOf(host.tools.schemas(lease.key)) };
+    return { modeId, scope: lease.key, tools: readToolDefinitions(host.tools, lease.key) };
   } finally {
     await releaseModeScope(lease);
   }
@@ -512,9 +532,9 @@ export async function readSessionToolCatalog(
 ): Promise<SessionToolCatalog> {
   const agent = sessionId === '' ? undefined : host?.agents?.get(sessionId);
   const tools = agent?.ctx?.tools;
-  if (typeof tools?.schemas === 'function') {
+  if (tools?.schemas || tools?.getAll) {
     try {
-      return { sessionId, source: 'session', tools: rowsOf(tools.schemas(agent)) };
+      return { sessionId, source: 'session', tools: readToolDefinitions(tools, agent) };
     } catch (error) {
       return { sessionId, source: 'session', tools: [], error: errorText(error) };
     }

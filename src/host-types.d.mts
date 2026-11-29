@@ -89,7 +89,8 @@ export interface AgentToolScope {
   register?(definition: unknown, options?: { when?: (context: unknown) => boolean | Promise<boolean> }): (() => void) | void;
   get?(name: string, scope?: unknown): unknown;
   /** 0.1.7 accepts an optional scope key; the plugin context has no scope of its own. */
-  schemas(scope?: unknown): ToolSchemaRow[];
+  schemas?(scope?: unknown): ToolSchemaRow[];
+  getAll?(scope?: unknown): readonly ToolSchemaRow[];
   /**
    * Narrow what the model is offered in this scope. The host throws when the
    * context is not agent-scoped, when the filter is empty, when it names the
@@ -260,6 +261,7 @@ export interface PluginContext {
     get?(name: string, scope?: unknown): unknown;
     guard?(handler: (exec: ToolExecution) => string | undefined): void;
     schemas?(scope?: unknown): ToolSchemaRow[];
+    getAll?(scope?: unknown): readonly ToolSchemaRow[];
     /**
      * tools.restrict() requires an agent-scoped context and throws on the plugin
      * context. Declared so the shape is honest; reach it through
@@ -268,5 +270,5 @@ export interface PluginContext {
     restrict?(filter: { allow?: string[]; deny?: string[] }): () => void;
   };
   agentPresets?: AgentPresetRegistryLike;
-  agents?: { get(id: string): AgentHandle | undefined };
+  agents?: { get(id: string): AgentHandle | undefined; list?(): AgentHandle[] };
 }

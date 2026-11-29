@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { readToolDefinitions } from './modes.mjs';
 import { getOrder } from './preset.mjs';
 import { runSPresetScript, scriptFunction } from './spreset-script.mjs';
 import type { AgentHandle, PluginContext } from '../host-types.mjs';
@@ -38,7 +39,8 @@ export async function readSPresetTools(selection: SPresetSelection, signal?: Abo
 /** Agent-owned registrations are prepared before the host admits its tool set. */
 export function createSPresetTools(ctx: PluginContext, select: (agent: AgentHandle) => Promise<SPresetSelection | undefined>,
   enabled: (agent: AgentHandle, name: string) => boolean) {
-  const agents = new Map<AgentHandle, { key: string; dispose: (() => void)[] }>();
+  const agents = new Map<AgentHandle, { key: string; rows: SPresetTool[]; offered: string[]; dispose: (() => void)[] }>();
+  const tracked = new WeakSet<AgentHandle>();
   const retired = new WeakSet<AgentHandle>();
   let closed = false;
   function clear(agent: AgentHandle) { const state = agents.get(agent); agents.delete(agent); for (const dispose of state?.dispose ?? []) dispose(); }
@@ -48,24 +50,28 @@ export function createSPresetTools(ctx: PluginContext, select: (agent: AgentHand
       if (closed || retired.has(agent)) return;
       const selection = await select(agent);
       if (closed || retired.has(agent)) return;
-      const key = selection && spresetSettings(selection.preset) ? createHash('sha256').update(JSON.stringify(selection)).digest('hex') : '';
-      if (!key) { clear(agent); return; }
-      if (!agents.has(agent)) {
-        agents.set(agent, { key: '', dispose: [] });
+      if (!selection || !spresetSettings(selection.preset)) { clear(agent); return; }
+      const key = createHash('sha256').update(JSON.stringify(selection)).digest('hex');
+      const previous = agents.get(agent);
+      if (!tracked.has(agent)) {
+        tracked.add(agent);
         agent.ctx?.effect?.(() => () => { retired.add(agent); clear(agent); });
       }
-      if (agents.get(agent)?.key === key) return;
-      clear(agent);
-      const state = { key: '', dispose: [] as (() => void)[] };
-      agents.set(agent, state);
-      if (!key || !selection) return;
       try {
-        const rows = await readSPresetTools(selection);
+        const rows = previous?.key === key ? previous.rows : await readSPresetTools(selection);
         if (closed || retired.has(agent)) return;
         const tools = agent.ctx?.tools;
         if (!tools?.register) throw new Error('当前 DSH 不支持会话工具注册');
-        for (const row of rows) {
-          if (tools.get?.(row.name, agent)) throw new Error('SPreset 与已有工具名称冲突：' + row.name);
+        // The composable registry has no per-registration `when` option.
+        const nativeRegistry = tools.getAll && !tools.schemas;
+        const offered = nativeRegistry ? rows.filter(row => enabled(agent, row.name)) : rows;
+        if (previous?.key === key && offered.length === previous.offered.length && offered.every((row, index) => row.name === previous.offered[index])) return;
+        clear(agent);
+        const state = { key, rows, offered: offered.map(row => row.name), dispose: [] as (() => void)[] };
+        agents.set(agent, state);
+        const catalog = nativeRegistry ? new Set(readToolDefinitions(tools, agent).map(tool => tool.name)) : undefined;
+        for (const row of offered) {
+          if (catalog?.has(row.name) || tools.get?.(row.name, agent)) throw new Error('SPreset 与已有工具名称冲突：' + row.name);
           const dispose = tools.register({
             name: row.name, description: row.description, parameters: row.parameters,
             output: { schema: {}, render: (_args: unknown, value: unknown) => [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value) }] },
@@ -74,10 +80,9 @@ export function createSPresetTools(ctx: PluginContext, select: (agent: AgentHand
               if (closed || retired.has(agent) || !current || createHash('sha256').update(JSON.stringify(current)).digest('hex') !== key || !enabled(agent, row.name)) throw new Error('SPreset 工具已停用或预设已变化');
               return runSPresetScript(`(function(){${row.code}\n})().action(input)`, args, exec.signal);
             },
-          }, { when: () => !closed && !retired.has(agent) && enabled(agent, row.name) });
+          }, nativeRegistry ? undefined : { when: () => !closed && !retired.has(agent) && enabled(agent, row.name) });
           if (typeof dispose === 'function') state.dispose.push(dispose);
         }
-        state.key = key;
       } catch (error) { clear(agent); throw error; }
     },
   };
