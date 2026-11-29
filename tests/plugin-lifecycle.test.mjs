@@ -173,7 +173,7 @@ test('live model request settings apply with presets disabled and safety review 
   }
 });
 
-test('stripHarnessHeaders removes built-in x-deepseek-harness headers while plugin chat adapter works without them', async () => {
+test('stripHarnessHeaders removes outbound Harness headers and request IDs while preserving response IDs', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'preset-strip-harness-'));
   const originalFetch = globalThis.fetch;
   const disposers = [];
@@ -192,7 +192,7 @@ test('stripHarnessHeaders removes built-in x-deepseek-harness headers while plug
     });
     return new Response(
       'data: {"id":"r","choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
-      { status: 200, headers: { 'content-type': 'text/event-stream' } },
+      { status: 200, headers: { 'content-type': 'text/event-stream', 'x-deepseek-request-id': 'response-id' } },
     );
   };
   await new PresetStore(file).transaction(state => {
@@ -257,6 +257,8 @@ test('stripHarnessHeaders removes built-in x-deepseek-harness headers while plug
         'x-deepseek-harness-user-id': 'u-1',
         'x-deepseek-harness-session-id': 's1',
         'x-deepseek-harness-compact': '1',
+        'x-deepseek-request-id': 'request-id',
+        'x-deepseek-custom': 'custom',
       },
       body: '{}',
     });
@@ -264,25 +266,32 @@ test('stripHarnessHeaders removes built-in x-deepseek-harness headers while plug
     assert.equal(sent[0].headers.get('x-deepseek-harness-user-id'), 'u-1');
     assert.equal(sent[0].headers.get('x-deepseek-harness-session-id'), 's1');
     assert.equal(sent[0].headers.get('x-deepseek-harness-compact'), '1');
+    assert.equal(sent[0].headers.get('x-deepseek-request-id'), 'request-id');
 
     // Enable stripping: built-in Requests and init objects strip all x-deepseek-harness-* without mutating inputs.
     const toggled = await callApi({ action: 'set-strip-harness-headers', enabled: true });
     assert.equal(toggled.enabled, true);
     assert.equal((await new PresetStore(file).read()).stripHarnessHeaders, true);
 
-    await runBuiltIn({ provider: 'deepseek-official', purpose: 'compaction', messages: [] }, () => fetch(officialReq));
+    await runBuiltIn({ provider: 'deepseek-official', purpose: 'compaction', messages: [] }, async () => {
+      const response = await fetch(officialReq);
+      assert.equal(response.headers.get('x-deepseek-request-id'), 'response-id');
+    });
     assert.equal(sent[1].headers.get('x-deepseek-harness-user-id'), null);
     assert.equal(sent[1].headers.get('x-deepseek-harness-session-id'), null);
     assert.equal(sent[1].headers.get('x-deepseek-harness-compact'), null);
+    assert.equal(sent[1].headers.get('x-deepseek-request-id'), null);
+    assert.equal(sent[1].headers.get('x-deepseek-custom'), 'custom');
     assert.equal(sent[1].headers.get('x-api-key'), 'fixture');
     assert.equal(sent[1].headers.get('user-agent'), 'dsh/test');
     assert.equal(officialReq.headers.get('x-deepseek-harness-user-id'), 'u-1', 'original Request must stay intact');
 
-    const initHeaders = { 'X-DeepSeek-Harness-Session-Id': 's-init', 'X-DeepSeek-Harness-User-Id': 'u-init', authorization: 'Bearer k' };
-    await runBuiltIn({ provider: 'deepseek-official', sessionId: 's-builtin', messages: [] }, () =>
+    const initHeaders = { 'X-DeepSeek-Harness-Session-Id': 's-init', 'X-DeepSeek-Harness-User-Id': 'u-init', 'X-DeepSeek-Request-Id': 'pi-id', authorization: 'Bearer k' };
+    await runBuiltIn({ provider: 'pi-custom', sessionId: 's-builtin', messages: [] }, () =>
       fetch('https://api.deepseek.com/anthropic/v1/messages', { method: 'POST', headers: initHeaders, body: '{}' }));
     assert.equal(sent[2].headers.get('x-deepseek-harness-session-id'), null);
     assert.equal(sent[2].headers.get('x-deepseek-harness-user-id'), null);
+    assert.equal(sent[2].headers.get('x-deepseek-request-id'), null);
     assert.equal(sent[2].headers.get('authorization'), 'Bearer k');
     assert.equal(initHeaders['X-DeepSeek-Harness-Session-Id'], 's-init', 'caller headers object must stay intact');
 

@@ -16,7 +16,7 @@
     <p id="connection-note" class="muted"></p>
   </div>
   <div class="connection-controls">
-    <label class="toggle connection-strip-headers" for="strip-harness-headers" title="开启后移除 DSH 内置适配器发送的 x-deepseek-harness-* 请求头；插件自带对话补全适配器已默认移除"><input type="checkbox" id="strip-harness-headers" disabled><span>移除内置适配器 DSH 请求头（全局）</span></label>
+    <label class="toggle connection-strip-headers" for="strip-harness-headers" title="从模型请求移除 x-deepseek-harness-* 和 x-deepseek-request-id"><input type="checkbox" id="strip-harness-headers" disabled><span>移除内置适配器 DSH 请求头（全局）</span></label>
     <label class="switch-row connection-safety" for="deepseek-safety-check" title="DeepSeek 官方 API 安全审核等级（全局生效）"><span>官方安全审核（全局）</span><select id="deepseek-safety-check" disabled>
       <option value="omit">默认（不指定）</option>
       <option value="low">宽松 (low)</option>

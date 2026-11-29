@@ -65,9 +65,9 @@ export function activeSessionId(): string | undefined {
   return scope?.active ? scope.sessionId : undefined;
 }
 
-export function isHarnessHeader(name: string): boolean {
+function shouldStripDeepSeekHeader(name: string): boolean {
   const lower = name.toLowerCase();
-  return lower === 'x-deepseek-harness' || lower.startsWith('x-deepseek-harness-');
+  return lower === 'x-deepseek-request-id' || lower === 'x-deepseek-harness' || lower.startsWith('x-deepseek-harness-');
 }
 
 /** Match Fetch's effective header source while leaving Request, body and options intact. */
@@ -80,7 +80,7 @@ export function withUserAgentHeader(input: Parameters<typeof fetch>[0], init: Pa
   let changed = false;
   if (scope.stripHarnessHeaders) {
     for (const name of [...headers.keys()]) {
-      if (isHarnessHeader(name)) {
+      if (shouldStripDeepSeekHeader(name)) {
         headers.delete(name);
         changed = true;
       }

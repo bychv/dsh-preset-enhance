@@ -2424,8 +2424,8 @@ if ($('strip-harness-headers')) {
       acceptRevision(result);
       state.stripHarnessHeaders = result.enabled === true;
       status(state.stripHarnessHeaders
-        ? '已开启移除内置适配器 x-deepseek-harness 请求头'
-        : '已关闭移除内置适配器 x-deepseek-harness 请求头');
+        ? '已开启移除内置适配器 DSH 请求头'
+        : '已关闭移除内置适配器 DSH 请求头');
     } finally {
       stripHarnessHeadersSaving = false;
       renderStripHarnessHeaders();
