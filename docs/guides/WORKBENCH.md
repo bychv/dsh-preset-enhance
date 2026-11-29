@@ -51,6 +51,8 @@ dsh plugin --profile web add dsh-preset-enhance@0.3.2-rc.2
 
 预设工作台顶部「会话连接」里的「官方安全审核（全局）」可选「默认（不指定）」「宽松 (low)」或「严格 (high)」，选中后立即保存。该设置适用于发往 `https://api.deepseek.com` 的 Messages、Responses 和 Chat Completions（含 Beta 前缀续写）请求。「不传」会省略 `safety_check`，`low` 和 `high` 则会显式发送相应的 `level`。省略和 `low` 都使用官方默认检查。单独启用 `high` 时，官方接口要求 `tool_choice` 为 `auto` 或 `none`。审核消耗的 Token 计入输出 Token。 [DeepSeek 模型内容安全文档](https://api-docs.deepseek.com/zh-cn/guides/safety/)
 
+在「默认」或「宽松」下，预设增强 Chat 和 Beta 预填充如果已流出正文或思考内容后才收到 `content_filter`，会保留已经输出的内容，并在末尾显示「回复因内容安全审核中止」。该回复中尚未执行的工具调用会被丢弃。「严格」、请求直接被拒绝和没有流出内容的情况仍按拒答处理。
+
 插件自带的 **DeepSeek-预设增强**（Chat Completions）适配器默认不发送 `x-deepseek-harness-*` 请求头。工作台顶部「会话连接」旁的「移除内置适配器 DSH 请求头（全局）」开关默认关闭。开启后，经插件请求桥接的模型请求会移除 `x-deepseek-harness-*` 和 `x-deepseek-request-id`，即使该会话关闭了预设注入。响应里的请求 ID 仍可用于排查错误。
 
 DSH 0.1.6 的官方连接默认使用 Messages，0.1.7 更移除了官方的对话补全协议。工作台顶部现在选择**会话被路由到哪个连接**：插件自带的 DeepSeek-预设增强走对话补全接口，预填充续写、工具调用转换与正文提取都在这条路径上生效；宿主的官方连接走 Messages，这些能力不适用。切换在宿主的 provider/model 配置层完成，立即生效、无需重启，也不会改写官方连接的配置字段。有当前会话时仅更新该会话的模型选择；无会话时更新宿主默认选择。

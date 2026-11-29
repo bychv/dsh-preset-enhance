@@ -350,7 +350,7 @@ function consumeMessagesSse(text) {
     if (event.type === 'message_delta') {
       const reason = event.delta?.stop_reason;
       if (reason != null) {
-        assert.ok(['end_turn', 'stop_sequence', 'tool_use', 'max_tokens'].includes(reason),
+        assert.ok(['end_turn', 'stop_sequence', 'tool_use', 'max_tokens', 'refusal'].includes(reason),
           'illegal stop_reason ' + String(reason));
         stopReason = reason;
       }
@@ -975,6 +975,42 @@ test('chat mode + host Messages request: reroute to the chat path, Anthropic res
       assert.doesNotMatch(call.bodyText, /\[DONE\]/, 'the host must not see the raw chat sentinel');
     },
   });
+});
+
+test('Beta prefill keeps streamed text on default/low refusal in both host protocols', async () => {
+  for (const protocol of ['chat-completions', 'messages']) for (const level of ['omit', 'low', 'high']) {
+    await withPlugin({
+      protocol, reroute: true,
+      preset: { ...ONE_SYSTEM_PRESET, assistant_prefill: 'Fictional opening', dsh_prefill_target: 'content' },
+      reply: { content: 'Fictional partial reply', finishReason: 'content_filter',
+        toolCalls: [{ id: 'refused-call', name: 'fixture', arguments: {} }],
+        includeUsage: true, usage: { inputTokens: 4, outputTokens: 7 } },
+      beforeTurn: async (_harness, file) => {
+        await new PresetStore(file).transaction(state => {
+          state.deepseekBetaPrefix = true;
+          state.deepseekSafetyCheck = level;
+        });
+      },
+      turn: async (harness, server) => {
+        await harness.runTurn();
+        assert.match(server.last().path, /^\/beta\/chat\/completions/u);
+        assert.equal(server.last().body.safety_check?.level, level === 'omit' ? undefined : level);
+        const response = harness.hostCalls[0];
+        const received = protocol === 'messages' ? response.messages : response.chat;
+        if (level === 'high') {
+          assert.equal(protocol === 'messages' ? received.stopReason : received.finishReason,
+            protocol === 'messages' ? 'refusal' : 'content_filter');
+          assert.doesNotMatch(response.bodyText, /审核中止/u);
+        } else {
+          assert.equal(protocol === 'messages' ? received.text : received.content,
+            'Fictional partial reply\n\n> 回复因内容安全审核中止。');
+          assert.equal(protocol === 'messages' ? received.stopReason : received.finishReason,
+            protocol === 'messages' ? 'end_turn' : 'stop');
+          assert.doesNotMatch(response.bodyText, /refused-call/u);
+        }
+      },
+    });
+  }
 });
 
 test('chat mode + non-official endpoint: never rerouted, mismatch is explained', async () => {

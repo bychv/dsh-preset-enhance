@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { withRequestOptions } from '../lib/request-options.mjs';
 import {
   ATTRIBUTION_PRODUCT, ATTRIBUTION_URL, ATTRIBUTION_VERSION_FALLBACK, DEFAULT_REQUEST_IMAGE_MAX_BYTES, DEEPSEEK_CHAT_BASE_URL,
   DEEPSEEK_CHAT_PROVIDER_ID, DEEPSEEK_CHAT_PROVIDER_NAME, DeepSeekFileStore, DeepSeekUploadIndex, FileResolutionFailure,
@@ -102,6 +103,49 @@ test('plugin Chat connection defaults to the official Chat root, never the Messa
   assert.equal(connection.baseURL.includes('anthropic'), false);
   assert.equal(DEEPSEEK_CHAT_PROVIDER_ID, 'preset-deepseek-chat');
   assert.equal(DEEPSEEK_CHAT_PROVIDER_NAME, 'DeepSeek-预设增强');
+});
+
+test('Chat streams visible text before default/low refusal and never completes the refused tool calls', async () => {
+  const refusal = { choices: [{ index: 0, delta: { content: 'WITHHELD', refusal: 'refused' }, finish_reason: 'content_filter' }] };
+  const pendingTool = { choices: [{ index: 0, delta: {
+    tool_calls: [{ index: 0, id: 'refused-call', function: { name: 'fixture', arguments: '{}' } }],
+  }, finish_reason: null }] };
+  const usage = { choices: [], usage: { prompt_tokens: 4, completion_tokens: 5 } };
+  for (const level of ['omit', 'low']) {
+    let output;
+    const write = event => output.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`));
+    const makeResponse = () => new Response(new ReadableStream({ start(controller) {
+      output = controller;
+      write(textChunk('已收到的正文。'));
+    } }), { headers: { 'content-type': 'text/event-stream' } });
+    const { adapter } = makeAdapter(makeResponse, { streamIdleTimeoutMs: 2000 });
+    const iterator = withRequestOptions(undefined, level, () => adapter.stream(baseOptions()));
+    try {
+      assert.equal((await iterator.next()).value.type, 'block-start');
+      assert.equal((await iterator.next()).value.text, '已收到的正文。');
+      write(pendingTool);
+      write(refusal);
+      write(textChunk('LATE'));
+      write(usage);
+      output.close(); // The definitive refusal also works without an upstream [DONE].
+      const chunks = await collect(iterator);
+      assert.equal(chunks.find(event => event.type === 'block-end').block.text, '已收到的正文。\n\n> 回复因内容安全审核中止。');
+      assert.deepEqual(chunks.at(-1).reason, { kind: 'stop' });
+      assert.equal(chunks.find(event => event.type === 'usage').usage.outputTokens, 5);
+      assert.doesNotMatch(JSON.stringify(chunks), /refused-call|WITHHELD|LATE/u);
+    } finally { await iterator.return(); }
+  }
+  for (const [level, prefix] of [['high', [textChunk('partial')]], ['omit', []]]) {
+    const { adapter } = makeAdapter(() => sseResponse([...prefix, refusal, '[DONE]']));
+    const chunks = await collect(withRequestOptions(undefined, level, () => adapter.stream(baseOptions())));
+    assert.equal(chunks.at(-1).reason.failure.code, 'CONTENT_REFUSED');
+    assert.doesNotMatch(JSON.stringify(chunks), /审核中止/u);
+  }
+  const { adapter } = makeAdapter(() => sseResponse([textChunk('', 'Earlier reasoning'), refusal, '[DONE]']));
+  const chunks = await collect(adapter.stream(baseOptions()));
+  assert.ok(chunks.some(event => event.type === 'reasoning-delta' && event.text === 'Earlier reasoning'));
+  assert.match(chunks.find(event => event.type === 'text-delta').text, /审核中止/u);
+  assert.equal(chunks.at(-1).reason.kind, 'stop');
 });
 
 test('one plain-text request completes end to end and carries attribution', async () => {

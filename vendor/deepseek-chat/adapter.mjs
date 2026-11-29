@@ -4,6 +4,8 @@
  * (transport, error mapping, abort and idle handling). MIT licensed; Copyright (c) DeepSeek.
  */
 import { LlmError, httpErrorCode } from './errors.mjs';
+import { preservePartialChatResponse } from '../../lib/chat-refusal.mjs';
+import { activeSafetyCheck } from '../../lib/request-options.mjs';
 import { attributionHeaders as defaultAttributionHeaders, catalogModelInfo, modelInfo } from './config.mjs';
 import { parseSse } from './sse.mjs';
 import { translate } from './translate.mjs';
@@ -279,9 +281,10 @@ export class DeepSeekChatAdapter {
                     ...id === undefined || id.length === 0 ? {} : { requestId: id },
                 });
             }
-            if (response.body === null)
+            const reviewed = activeSafetyCheck() === 'high' ? response : preservePartialChatResponse(response);
+            if (reviewed.body === null)
                 throw this.fail('DeepSeek API returned no response body', 'EMPTY_RESPONSE');
-            const sseBody = response.body.pipeThrough(idleTimeoutStream(connection.streamIdleTimeoutMs, idle));
+            const sseBody = reviewed.body.pipeThrough(idleTimeoutStream(connection.streamIdleTimeoutMs, idle));
             yield* translate(parseSse(sseBody));
             return;
         }
