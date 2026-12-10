@@ -1,0 +1,285 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Readable } from 'node:stream';
+import { PresetStore } from '../lib/store.mjs';
+import { apply } from '../index.mjs';
+
+const msg = (id, role, text) => ({ id, role, content: [{ type: 'text', text }], source: { kind: 'user' } });
+
+function presetRecord(id, name, opening) {
+  return {
+    id,
+    name,
+    preset: {
+      prompts: [
+        { identifier: 'p', role: 'system', content: opening },
+        { identifier: 'chatHistory', role: 'user', marker: true },
+      ],
+      prompt_order: [{
+        character_id: 100001,
+        order: [
+          { identifier: 'p', enabled: true },
+          { identifier: 'chatHistory', enabled: true },
+        ],
+      }],
+    },
+  };
+}
+
+test('PresetStore normalizes subagent preset fields and legacy state', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-subagent-store-'));
+  const file = join(dir, 'state.json');
+  try {
+    const fresh = await new PresetStore(file).read();
+    assert.equal(fresh.subagentPresetMode, 'inherit');
+    assert.equal(fresh.subagentPresetId, null);
+    assert.equal(fresh.subagentPresetSince, 0);
+
+    // Invalid mode or missing preset resets to inherit; disabled clears presetId; bad since resets to 0.
+    await writeFile(file, JSON.stringify({
+      version: 1,
+      presets: [presetRecord('A', 'Preset A', 'Opening A')],
+      subagentPresetMode: 'preset',
+      subagentPresetId: 'missing',
+      subagentPresetSince: 12345,
+    }));
+    const missingPreset = await new PresetStore(file).read();
+    assert.equal(missingPreset.subagentPresetMode, 'inherit');
+    assert.equal(missingPreset.subagentPresetId, null);
+    assert.equal(missingPreset.subagentPresetSince, 0);
+
+    await writeFile(file, JSON.stringify({
+      version: 1,
+      presets: [presetRecord('A', 'Preset A', 'Opening A')],
+      subagentPresetMode: 'disabled',
+      subagentPresetId: 'A',
+      subagentPresetSince: -10,
+    }));
+    const disabledState = await new PresetStore(file).read();
+    assert.equal(disabledState.subagentPresetMode, 'disabled');
+    assert.equal(disabledState.subagentPresetId, null);
+    assert.equal(disabledState.subagentPresetSince, 0);
+
+    await writeFile(file, JSON.stringify({
+      version: 1,
+      presets: [presetRecord('A', 'Preset A', 'Opening A')],
+      subagentPresetMode: 'bogus',
+      subagentPresetId: 'A',
+      subagentPresetSince: 500,
+    }));
+    const bogusState = await new PresetStore(file).read();
+    assert.equal(bogusState.subagentPresetMode, 'inherit');
+    assert.equal(bogusState.subagentPresetId, null);
+    assert.equal(bogusState.subagentPresetSince, 0);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+async function createSubagentHarness(seed) {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-subagent-api-'));
+  const file = join(dir, 'state.json');
+  const store = new PresetStore(file);
+  const sessions = new Map();
+  const agents = new Map();
+  const routes = new Map();
+  const tools = new Map();
+  const commands = new Map();
+  const listeners = {};
+  const calls = [];
+  const disposers = [];
+  let preStepHook = null;
+
+  const ctx = {
+    sessions: { get: id => sessions.get(id) },
+    agents: { get: id => agents.get(id), list: () => [...agents.values()] },
+    agentPresets: { list: async () => ['standard', 'st-preset'].map(id => ({ id, name: id })) },
+    on: (name, fn) => {
+      if (name === 'agent/pre-step') preStepHook = fn;
+      else listeners[name] = fn;
+    },
+    effect(setup) {
+      const dispose = setup();
+      if (typeof dispose === 'function') disposers.push(dispose);
+    },
+    webServer: {
+      register(definition) {
+        routes.set(definition.path, definition.handler);
+        return () => {};
+      },
+    },
+    tools: {
+      register(def) { tools.set(def.name, def); return () => {}; },
+    },
+    commands: {
+      register(def) { commands.set(def.name, def); return () => {}; },
+    },
+    llm: {
+      stream: options => listeners['llm/stream'](options, async function* () { calls.push(options); }),
+    },
+  };
+
+  if (seed) await store.transaction(seed);
+  await apply(ctx, { dataFile: file, agentPresetRoot: join(dir, 'modes') });
+
+  const registerSession = (id, header = {}) => {
+    const session = { id, header: { agentPreset: 'st-preset', ...header }, snapshotEvents: () => [] };
+    sessions.set(id, session);
+    const agent = { id, session, ctx: { tools: {} } };
+    agents.set(id, agent);
+    return { session, agent };
+  };
+
+  const request = async (path, query = '', body, expected = 200) => {
+    const handler = routes.get(path);
+    assert.ok(handler, `missing route ${path}`);
+    const req = Readable.from(body ? [JSON.stringify({ revision: (await store.read()).revision, ...body })] : []);
+    Object.assign(req, {
+      url: path + query,
+      method: body ? 'POST' : 'GET',
+      headers: { 'content-type': 'application/json', host: 'localhost' },
+    });
+    let status, result;
+    await handler(req, {
+      writeHead: code => { status = code; },
+      end: value => { result = JSON.parse(String(value)); },
+    });
+    assert.equal(status, expected, result?.error);
+    return result;
+  };
+
+  const send = async (sessionId, text = 'hi') => {
+    await preStepHook?.({ agent: agents.get(sessionId) }, async () => {});
+    for await (const _ of ctx.llm.stream({ sessionId, provider: 'mock', model: 'mock', messages: [msg('u', 'user', text)] })) {}
+    return calls.at(-1).messages[0].content[0].text;
+  };
+
+  return {
+    dir,
+    file,
+    store,
+    sessions,
+    agents,
+    tools,
+    commands,
+    registerSession,
+    getApi: (query = '') => request('/preset-enhance/api', query),
+    postApi: (body, expected = 200) => request('/preset-enhance/api', '', body, expected),
+    getDisplay: sessionId => request('/preset-enhance/api/display', '?sessionId=' + encodeURIComponent(sessionId)),
+    send,
+    cleanup: async () => {
+      await Promise.all(disposers.map(dispose => dispose()));
+      await rm(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+test('subagent preset setting applies only to subsequently launched subagents and preserves existing ones', async () => {
+  const h = await createSubagentHarness(state => {
+    state.presets = [
+      presetRecord('A', 'Preset A', 'Opening A'),
+      presetRecord('B', 'Preset B', 'Opening B'),
+      presetRecord('C', 'Preset C', 'Opening C'),
+    ];
+    state.selectedPresetId = 'A';
+    state.defaultPresetId = 'A';
+  });
+  try {
+    h.registerSession('parent-main', { agentPreset: 'st-preset', createdAt: 1000 });
+    h.registerSession('side-conv', { agentPreset: 'st-preset', origin: 'side', parentSession: 'parent-main', createdAt: 9999999999999 });
+    h.registerSession('old-sub-unpinned', { agentPreset: 'st-preset', origin: 'subagent', parentSession: 'parent-main', createdAt: 1000 });
+    h.registerSession('old-sub-pinned', { agentPreset: 'st-preset', origin: 'subagent', parentSession: 'parent-main', createdAt: 2000 });
+
+    // Run old-sub-pinned before any override exists so it pins Preset A.
+    assert.equal(await h.send('old-sub-pinned'), 'Opening A');
+
+    // Initial GET exposes default inherit fields.
+    const initialGet = await h.getApi('?sessionId=parent-main');
+    assert.equal(initialGet.subagentPresetMode, 'inherit');
+    assert.equal(initialGet.subagentPresetId, null);
+    assert.equal(initialGet.subagentPresetSince, 0);
+
+    // Validation errors.
+    await h.postApi({ action: 'save-subagent-preset', mode: 'invalid', presetId: null }, 400);
+    await h.postApi({ action: 'save-subagent-preset', mode: 'preset', presetId: 'nonexistent' }, 400);
+
+    // Save subagent preset = B.
+    const savedB = await h.postApi({ action: 'save-subagent-preset', mode: 'preset', presetId: 'B' });
+    assert.equal(savedB.subagentPresetMode, 'preset');
+    assert.equal(savedB.subagentPresetId, 'B');
+    const sinceB = savedB.subagentPresetSince;
+    assert.ok(sinceB > 0);
+
+    // Re-saving the exact same selection does not advance subagentPresetSince.
+    const resavedB = await h.postApi({ action: 'save-subagent-preset', mode: 'preset', presetId: 'B' });
+    assert.equal(resavedB.subagentPresetSince, sinceB);
+
+    // Ordinary session, side session, and pre-change subagents keep Preset A.
+    assert.equal(await h.send('parent-main'), 'Opening A');
+    assert.equal(await h.send('side-conv'), 'Opening A');
+    assert.equal(await h.send('old-sub-unpinned'), 'Opening A');
+    assert.equal(await h.send('old-sub-pinned'), 'Opening A');
+
+    // New subagent in st-preset mode gets Preset B, and also in standard mode (even without autoEnableModes).
+    h.registerSession('new-sub-st', { agentPreset: 'st-preset', origin: 'subagent', parentSession: 'parent-main', createdAt: sinceB + 10 });
+    h.registerSession('new-sub-std', { agentPreset: 'standard', origin: 'subagent', parentSession: 'parent-main', createdAt: sinceB + 20 });
+    assert.equal(await h.send('new-sub-st'), 'Opening B');
+    assert.equal(await h.send('new-sub-std'), 'Opening B');
+
+    // Changing setting to Preset C only affects subagents created after the new save, not already-pinned ones.
+    const savedC = await h.postApi({ action: 'save-subagent-preset', mode: 'preset', presetId: 'C' });
+    const sinceC = Math.max(savedC.subagentPresetSince, sinceB + 50);
+    assert.equal(await h.send('new-sub-st'), 'Opening B');
+    assert.equal(await h.send('new-sub-std'), 'Opening B');
+
+    // Picker, preset_read, and display-config reflect the override for a fresh unpinned subagent.
+    h.registerSession('new-sub-c', { agentPreset: 'standard', origin: 'subagent', parentSession: 'parent-main', createdAt: sinceC + 10 });
+    const pickerC = await h.getApi('?picker&sessionId=new-sub-c');
+    assert.equal(pickerC.presetId, 'C');
+    assert.equal(pickerC.enabled, true);
+    const readTool = h.tools.get('preset_read');
+    const readCurrent = JSON.parse(await readTool.execute({ action: 'current' }, { agent: h.agents.get('new-sub-c') }));
+    assert.equal(readCurrent.presetId, 'C');
+    assert.equal(readCurrent.enabled, true);
+    const displayC = await h.getDisplay('new-sub-c');
+    assert.equal(displayC.presetId, 'C');
+
+    // Deleting Preset C resets subagentPresetMode to inherit.
+    await h.postApi({ action: 'delete-preset', id: 'C' });
+    const afterDelete = await h.getApi();
+    assert.equal(afterDelete.subagentPresetMode, 'inherit');
+    assert.equal(afterDelete.subagentPresetId, null);
+    assert.equal(afterDelete.subagentPresetSince, 0);
+
+    // Setting mode = disabled skips injection even in st-preset mode, and pins enabled: false on turn 1.
+    const disabledSave = await h.postApi({ action: 'save-subagent-preset', mode: 'disabled', presetId: null });
+    assert.equal(disabledSave.subagentPresetMode, 'disabled');
+    const sinceDisabled = disabledSave.subagentPresetSince;
+    h.registerSession('new-sub-off', { agentPreset: 'st-preset', origin: 'subagent', parentSession: 'parent-main', createdAt: sinceDisabled + 10 });
+    const pickerOff = await h.getApi('?picker&sessionId=new-sub-off');
+    assert.equal(pickerOff.enabled, false);
+    const displayOff = await h.getDisplay('new-sub-off');
+    assert.equal(displayOff.presetId, null);
+    assert.equal(await h.send('new-sub-off', 'plain hello'), 'plain hello');
+
+    // Reverting to inherit does not retroactively inject into new-sub-off because turn 1 pinned enabled: false.
+    await h.postApi({ action: 'save-subagent-preset', mode: 'inherit', presetId: null });
+    assert.equal(await h.send('new-sub-off', 'follow-up hello'), 'follow-up hello');
+
+    // Manual override via /preset on/off/status and select-session-preset works on subagent sessions.
+    const presetCmd = h.commands.get('preset');
+    const statusBefore = await presetCmd.handler({ rawInput: 'status', agent: h.agents.get('new-sub-off') });
+    assert.match(statusBefore.text, /已关闭/);
+    const turnedOn = await presetCmd.handler({ rawInput: 'on', agent: h.agents.get('new-sub-off') });
+    assert.equal(turnedOn.kind, 'success');
+    assert.equal(await h.send('new-sub-off', 'after /preset on'), 'Opening A');
+
+    await h.postApi({ action: 'select-session-preset', sessionId: 'new-sub-off', presetId: 'B' });
+    assert.equal(await h.send('new-sub-off', 'after manual bind'), 'Opening B');
+  } finally {
+    await h.cleanup();
+  }
+});

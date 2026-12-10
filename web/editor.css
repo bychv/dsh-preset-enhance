@@ -244,6 +244,7 @@ body.autosave-active #save-tools:not(.is-dirty),
 body.autosave-active #group-save:not(.is-dirty),
 body.autosave-active #save-auto-modes:not(.is-dirty),
 body.autosave-active #save-mode-default:not(.is-dirty),
+body.autosave-active #save-subagent-preset:not(.is-dirty),
 body.autosave-active #save-deepseek-beta:not(.is-dirty) {
   opacity: .72;
 }

@@ -78,7 +78,14 @@ export interface AgentPresetEvent {
 export interface SessionLike {
   requestHeader?: () => { config?: { provider?: string; model?: string; reasoningEffort?: string } } | undefined;
   id?: string;
-  header?: { agentPreset?: string; createdAt?: number | string; [key: string]: unknown };
+  header?: {
+    agentPreset?: string;
+    createdAt?: number | string;
+    origin?: string;
+    parentSession?: string;
+    delegationDepth?: number;
+    [key: string]: unknown;
+  };
   snapshotEvents?: () => AgentPresetEvent[] | undefined;
   deriveMessages?: () => HostMessage[];
   [key: string]: unknown;

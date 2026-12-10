@@ -7,11 +7,19 @@ const script = dshTemplateUiScript() + readFileSync(new URL('../web/spreset-tool
   .replace(/^import .*;\r?\n/gm, '').replace("await import('./dsh-template-editor.js')", '({ renderDshSections: globalThis.renderDshSections })').replace('await guard(() => reload())();', '');
 function editor(storage = new Map(), fetch = async () => { throw new Error('offline'); }) {
   const nodes = new Map();
-  const node = () => ({ checked: false, value: '', dataset: {}, style: {}, hidden: false,
-    classList: { toggle() {}, add() {}, remove() {} }, append() {}, replaceChildren() {},
-    addEventListener() {}, querySelector: () => node(), querySelectorAll: () => [], setAttribute() {} });
+  const node = () => {
+    const el = {
+      checked: false, value: '', dataset: {}, style: { setProperty() {} }, hidden: false, children: [],
+      classList: { toggle() {}, add() {}, remove() {} },
+      append(...items) { el.children.push(...items); },
+      replaceChildren(...items) { el.children = [...items]; },
+      addEventListener() {}, querySelector: () => node(), querySelectorAll: () => [], setAttribute() {},
+    };
+    return el;
+  };
   const get = id => { if (!nodes.has(id)) nodes.set(id, node()); return nodes.get(id); };
   const context = { observeRequestEvents: () => () => {}, observeDisplayAvailability: notify => { notify({ available: true }); return () => {}; }, URLSearchParams, structuredClone, console, fetch,
+    Option: function Option(text = '', value = '') { return { textContent: text, value: String(value), text }; },
     location: { search: '?sessionId=s' },
     localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) },
     setTimeout: () => 1, clearTimeout() {},
@@ -60,6 +68,7 @@ function editor(storage = new Map(), fetch = async () => { throw new Error('offl
     draft: () => toolDraft,
     draftPreset: () => preset,
     save: runAutoSave, flush: flushToolDraftKeepalive,
+    saveGlobal: () => runGlobalConfigAutoSave(),
     };
   `, context);
   context.editor.setup();
@@ -227,6 +236,72 @@ test('workbench exposes light mode tokens and workspace tabs in html/css', () =>
   assert.match(html, /id="prompt-duplicate"/);
   assert.match(html, /id="prompt-delete"/);
   assert.match(html, /id="strip-harness-headers"/);
+  assert.match(html, /id="subagent-preset"/);
+  assert.match(html, /id="save-subagent-preset"/);
+  assert.match(css, /#save-subagent-preset/);
+});
+
+test('subagent preset control renders options, marks dirty, and persists on save and autosave', async () => {
+  const requests = [];
+  let rev = 1;
+  const ui = editor(new Map(), async (_url, init) => {
+    const body = init?.body ? JSON.parse(init.body) : null;
+    if (body) {
+      if (body.action === 'save-subagent-preset') {
+        requests.push(body);
+        rev++;
+      }
+      return {
+        ok: true,
+        headers: { get: () => 'application/json' },
+        json: async () => ({
+          revision: rev,
+          subagentPresetMode: body.mode,
+          subagentPresetId: body.presetId,
+          subagentPresetSince: body.mode === 'inherit' ? 0 : 12345,
+        }),
+      };
+    }
+    return {
+      ok: true,
+      headers: { get: () => 'application/json' },
+      json: async () => ({
+        revision: rev,
+        presets: [{ id: 'A', name: 'Preset A', preset: { prompts: [] } }, { id: 'B', name: 'Preset B', preset: { prompts: [] } }],
+        agentModes: [{ id: 'st-preset', name: '预设模式' }, { id: 'standard', name: '标准' }],
+        autoEnableModes: ['st-preset'],
+        modeDefaultPresets: {},
+        selectedPresetId: 'A',
+        binding: { enabled: true, presetId: 'A' },
+        subagentPresetMode: 'preset',
+        subagentPresetId: 'B',
+        subagentPresetSince: 12345,
+        toolCatalogs: {},
+      }),
+    };
+  });
+  await ui.reloadSelection();
+  assert.equal(ui.get('subagent-preset').value, 'preset:B');
+  assert.deepEqual(
+    ui.get('subagent-preset').children.map(option => [option.textContent, option.value]),
+    [['跟随父/模式默认', 'inherit'], ['不启用预设注入', 'disabled'], ['Preset A', 'preset:A'], ['Preset B', 'preset:B']],
+  );
+
+  // Change selection to disabled and trigger explicit save.
+  ui.get('subagent-preset').value = 'disabled';
+  ui.get('subagent-preset').onchange();
+  assert.match(ui.get('status').textContent, /Subagent 预设尚未保存/);
+  await ui.get('save-subagent-preset').onclick();
+  assert.deepEqual(requests.at(-1), { revision: 1, action: 'save-subagent-preset', mode: 'disabled', presetId: null });
+  assert.equal(ui.get('subagent-preset').value, 'disabled');
+  assert.match(ui.get('status').textContent, /Subagent 预设已保存/);
+
+  // Change selection back to preset:A and trigger global autosave.
+  ui.get('subagent-preset').value = 'preset:A';
+  ui.get('subagent-preset').onchange();
+  assert.equal(await ui.saveGlobal(), true);
+  assert.deepEqual(requests.at(-1), { revision: 2, action: 'save-subagent-preset', mode: 'preset', presetId: 'A' });
+  assert.match(ui.get('status').textContent, /全部配置已自动保存/);
 });
 
 test('strip-harness-headers toggle saves global preference and updates state', async () => {

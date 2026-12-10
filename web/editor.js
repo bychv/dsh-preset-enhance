@@ -37,6 +37,9 @@ let prefillSettingsDirty = false;
 let prefillSettingsVersion = 0;
 let autoModesDirty = false;
 let autoModesVersion = 0;
+let subagentPresetDirty = false;
+let subagentPresetVersion = 0;
+let subagentPresetDraft = null;
 let bindingDirty = false;
 const modeDefaultDrafts = new Map();
 let bindingVersion = 0;
@@ -61,6 +64,7 @@ function syncSaveIndicators() {
   $('group-save')?.classList?.toggle?.('is-dirty', groupsDirty);
   $('save-auto-modes')?.classList?.toggle?.('is-dirty', autoModesDirty);
   $('save-mode-default')?.classList?.toggle?.('is-dirty', modeDefaultDrafts.size > 0);
+  $('save-subagent-preset')?.classList?.toggle?.('is-dirty', subagentPresetDirty);
   $('save-deepseek-beta')?.classList?.toggle?.('is-dirty', prefillSettingsDirty);
 }
 function status(text, error = false) {
@@ -70,7 +74,8 @@ function status(text, error = false) {
   if (groupsDirty) pending.push('工具分组尚未保存');
   if (prefillSettingsDirty) pending.push('接口设置尚未保存');
   if (autoModesDirty) pending.push('自动启用模式尚未保存');
-  if (bindingDirty) pending.push('会话设置尚未应用');
+  if (subagentPresetDirty) pending.push('Subagent 预设尚未保存');
+  if (bindingDirty) pending.push('当前会话设置尚未应用');
   const suffix = !error && pending.length && !text.includes('尚未保存') ? ` · ${pending.join('；')}` : '';
   $('status').textContent = `${text}${suffix}`;
   $('status').className = error ? 'error' : (dirty || pending.length ? 'dirty' : '');
@@ -498,6 +503,7 @@ function renderAutoModes() {
   modeSelect.replaceChildren(...modes.map(mode => new Option(mode.name, mode.id)));
   if (modes.some(mode => mode.id === previous)) modeSelect.value = previous;
   renderModeDefault();
+  renderSubagentPreset();
 }
 function renderModeDefault() {
   const mode = $('mode-default-mode').value;
@@ -507,6 +513,35 @@ function renderModeDefault() {
   const saved = Object.hasOwn(state.modeDefaultPresets ?? {}, mode) ? state.modeDefaultPresets[mode] : '';
   presets.value = modeDefaultDrafts.get(mode) ?? saved;
   $('save-mode-default').disabled = !mode;
+}
+function savedSubagentPresetValue() {
+  if (state.subagentPresetMode === 'disabled') return 'disabled';
+  if (state.subagentPresetMode === 'preset' && (state.presets ?? []).some(record => record.id === state.subagentPresetId)) {
+    return `preset:${state.subagentPresetId}`;
+  }
+  return 'inherit';
+}
+function parseSubagentPresetValue(value) {
+  if (value === 'disabled') return { mode: 'disabled', presetId: null };
+  if (typeof value === 'string' && value.startsWith('preset:')) {
+    return { mode: 'preset', presetId: value.slice('preset:'.length) };
+  }
+  return { mode: 'inherit', presetId: null };
+}
+function renderSubagentPreset() {
+  const select = $('subagent-preset');
+  if (!select) return;
+  const presetOptions = (state.presets ?? []).map(record => new Option(record.name, `preset:${record.id}`));
+  select.replaceChildren(
+    new Option('跟随父/模式默认', 'inherit'),
+    new Option('不启用预设注入', 'disabled'),
+    ...presetOptions,
+  );
+  const desired = subagentPresetDirty && subagentPresetDraft !== null ? subagentPresetDraft : savedSubagentPresetValue();
+  const hasDesired = desired === 'inherit' || desired === 'disabled' ||
+    (typeof desired === 'string' && desired.startsWith('preset:') &&
+      (state.presets ?? []).some(record => `preset:${record.id}` === desired));
+  select.value = hasDesired ? desired : 'inherit';
 }
 /* ---------- 工具预设、分组标签与草稿模型 ---------- */
 const TOOL_TABS_COLLAPSED_KEY = 'dsh-preset-enhance.tool-tabs-collapsed';
@@ -886,6 +921,26 @@ async function persistModeDefaultDrafts() {
   updateSessionNote();
   return true;
 }
+async function persistSubagentPresetDraft(force = false) {
+  if (!force && !subagentPresetDirty) return false;
+  const select = $('subagent-preset');
+  if (!select) return false;
+  const version = subagentPresetVersion;
+  const value = subagentPresetDirty && subagentPresetDraft !== null ? subagentPresetDraft : select.value;
+  const { mode, presetId } = parseSubagentPresetValue(value);
+  const result = await configWrite({ action: 'save-subagent-preset', mode, presetId });
+  acceptRevision(result);
+  state.subagentPresetMode = result.subagentPresetMode;
+  state.subagentPresetId = result.subagentPresetId;
+  state.subagentPresetSince = result.subagentPresetSince;
+  if (subagentPresetVersion === version) {
+    subagentPresetDirty = false;
+    subagentPresetDraft = null;
+  } else {
+    scheduleGlobalConfigAutoSave();
+  }
+  return true;
+}
 async function persistGroupDraft() {
   if (!groupsDirty) return false;
   const version = groupDraftVersion;
@@ -925,6 +980,7 @@ function runGlobalConfigAutoSave() {
       await persistPrefillSettingsDraft(),
       await persistAutoModesDraft(),
       await persistModeDefaultDrafts(),
+      await persistSubagentPresetDraft(),
       await persistGroupDraft(),
       await persistBindingDraft(),
     ].some(Boolean);
@@ -2718,6 +2774,21 @@ if ($('mode-default-mode')) {
     if (await persistModeDefaultDrafts()) status('模式默认预设已保存');
   });
 }
+if ($('subagent-preset')) {
+  $('subagent-preset').onchange = () => {
+    subagentPresetDraft = $('subagent-preset').value;
+    subagentPresetDirty = true;
+    subagentPresetVersion++;
+    status('Subagent 预设尚未保存');
+    scheduleGlobalConfigAutoSave();
+  };
+  $('save-subagent-preset').onclick = guard(async () => {
+    if (await persistSubagentPresetDraft(true)) {
+      renderSubagentPreset();
+      status('Subagent 预设已保存，仅影响之后新拉起的 Subagent');
+    }
+  });
+}
 $('refresh-tools').onclick = guard(async () => {
   if (!(await presetDraftReady())) return;
   await reload(selectedId);
@@ -2896,7 +2967,7 @@ $('preset-auto-save').onchange = () => {
     status('已开启全局自动保存');
     if (dirty) schedulePresetAutoSave();
     if (toolDraft.dirty) scheduleAutoSave();
-    if (groupsDirty || prefillSettingsDirty || autoModesDirty || bindingDirty || modeDefaultDrafts.size) scheduleGlobalConfigAutoSave();
+    if (groupsDirty || prefillSettingsDirty || autoModesDirty || bindingDirty || modeDefaultDrafts.size || subagentPresetDirty) scheduleGlobalConfigAutoSave();
   } else {
     cancelPresetAutoSave();
     cancelGlobalConfigAutoSave();
@@ -3740,6 +3811,17 @@ async function refreshConnectionState() {
       state.stripHarnessHeaders = latest.stripHarnessHeaders === true;
       renderStripHarnessHeaders();
     }
+    const subagentChanged = !subagentPresetDirty && latest.revision >= state.revision && (
+      state.subagentPresetMode !== latest.subagentPresetMode ||
+      state.subagentPresetId !== latest.subagentPresetId ||
+      state.subagentPresetSince !== latest.subagentPresetSince
+    );
+    if (subagentChanged) {
+      state.subagentPresetMode = latest.subagentPresetMode;
+      state.subagentPresetId = latest.subagentPresetId;
+      state.subagentPresetSince = latest.subagentPresetSince;
+      renderSubagentPreset();
+    }
     state.sessionMode = latest.sessionMode;
     state.presetMode = latest.presetMode;
     state.modeDefaultPresetId = latest.modeDefaultPresetId;
@@ -3758,7 +3840,7 @@ async function refreshConnectionState() {
 window.addEventListener('message', event => {
   if (event.source !== window.parent || event.origin !== location.origin) return;
   if (event.data?.type === 'preset-enhance:binding-changed') {
-    if (state && !dirty && !bindingDirty && !groupsDirty && !prefillSettingsDirty && !autoModesDirty && !modeDefaultDrafts.size) {
+    if (state && !dirty && !bindingDirty && !groupsDirty && !prefillSettingsDirty && !autoModesDirty && !modeDefaultDrafts.size && !subagentPresetDirty) {
       void guard(() => reload())();
     }
     return;

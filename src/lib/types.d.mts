@@ -440,12 +440,17 @@ export interface SPresetEditorState {
 
 export type DeepSeekSafetyCheckLevel = 'omit' | 'low' | 'high';
 
+export type SubagentPresetMode = 'inherit' | 'preset' | 'disabled';
+
 export interface PresetState {
   version: number;
   revision: number;
   defaultPresetId: string | null;
   selectedPresetId: string | null;
   modeDefaultPresets: Record<string, string>;
+  subagentPresetMode: SubagentPresetMode;
+  subagentPresetId: string | null;
+  subagentPresetSince: number;
   deepseekSafetyCheck: DeepSeekSafetyCheckLevel;
   stripHarnessHeaders: boolean;
   deepseekBetaPrefix: boolean;

@@ -11,6 +11,9 @@ const initialState = (): PresetState => ({
   defaultPresetId: null,
   selectedPresetId: null,
   modeDefaultPresets: {},
+  subagentPresetMode: 'inherit',
+  subagentPresetId: null,
+  subagentPresetSince: 0,
   deepseekSafetyCheck: 'omit',
   stripHarnessHeaders: false,
   deepseekBetaPrefix: false,
@@ -51,6 +54,22 @@ function normalize(state: PresetState): PresetState {
   const presetIds = new Set(state.presets.map(preset => preset?.id));
   state.modeDefaultPresets = Object.fromEntries(Object.entries(recordOf<string>(state.modeDefaultPresets))
     .filter(([modeId, presetId]) => modeId && typeof presetId === 'string' && presetIds.has(presetId)));
+  const subagentMode: unknown = state.subagentPresetMode;
+  state.subagentPresetMode = subagentMode === 'preset' || subagentMode === 'disabled' ? subagentMode : 'inherit';
+  const subagentSince = Number(state.subagentPresetSince);
+  state.subagentPresetSince = Number.isFinite(subagentSince) && subagentSince >= 0 ? subagentSince : 0;
+  if (state.subagentPresetMode === 'preset') {
+    if (typeof state.subagentPresetId !== 'string' || !presetIds.has(state.subagentPresetId)) {
+      state.subagentPresetMode = 'inherit';
+      state.subagentPresetId = null;
+      state.subagentPresetSince = 0;
+    }
+  } else if (state.subagentPresetMode === 'disabled') {
+    state.subagentPresetId = null;
+  } else {
+    state.subagentPresetId = null;
+    state.subagentPresetSince = 0;
+  }
   const safetyCheck: unknown = state.deepseekSafetyCheck;
   state.deepseekSafetyCheck = safetyCheck === true || safetyCheck === 'high' ? 'high' : safetyCheck === 'low' ? 'low' : 'omit';
   state.stripHarnessHeaders = state.stripHarnessHeaders === true;
