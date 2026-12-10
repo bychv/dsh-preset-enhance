@@ -451,6 +451,9 @@ export interface PresetState {
   subagentPresetMode: SubagentPresetMode;
   subagentPresetId: string | null;
   subagentPresetSince: number;
+  sidePresetMode: SubagentPresetMode;
+  sidePresetId: string | null;
+  sidePresetSince: number;
   deepseekSafetyCheck: DeepSeekSafetyCheckLevel;
   stripHarnessHeaders: boolean;
   deepseekBetaPrefix: boolean;

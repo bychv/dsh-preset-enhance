@@ -239,22 +239,31 @@ test('workbench exposes light mode tokens and workspace tabs in html/css', () =>
   assert.match(html, /id="subagent-preset"/);
   assert.match(html, /id="save-subagent-preset"/);
   assert.match(css, /#save-subagent-preset/);
+  assert.match(html, /id="side-preset"/);
+  assert.match(html, /id="save-side-preset"/);
+  assert.match(css, /#save-side-preset/);
 });
 
-test('subagent preset control renders options, marks dirty, and persists on save and autosave', async () => {
+test('subagent and /side preset controls render options, mark dirty, and persist on save and autosave', async () => {
   const requests = [];
   let rev = 1;
   const ui = editor(new Map(), async (_url, init) => {
     const body = init?.body ? JSON.parse(init.body) : null;
     if (body) {
-      if (body.action === 'save-subagent-preset') {
+      if (body.action === 'save-subagent-preset' || body.action === 'save-side-preset') {
         requests.push(body);
         rev++;
       }
+      const isSide = body.action === 'save-side-preset';
       return {
         ok: true,
         headers: { get: () => 'application/json' },
-        json: async () => ({
+        json: async () => isSide ? ({
+          revision: rev,
+          sidePresetMode: body.mode,
+          sidePresetId: body.presetId,
+          sidePresetSince: body.mode === 'inherit' ? 0 : 23456,
+        }) : ({
           revision: rev,
           subagentPresetMode: body.mode,
           subagentPresetId: body.presetId,
@@ -276,18 +285,26 @@ test('subagent preset control renders options, marks dirty, and persists on save
         subagentPresetMode: 'preset',
         subagentPresetId: 'B',
         subagentPresetSince: 12345,
+        sidePresetMode: 'preset',
+        sidePresetId: 'A',
+        sidePresetSince: 23456,
         toolCatalogs: {},
       }),
     };
   });
   await ui.reloadSelection();
   assert.equal(ui.get('subagent-preset').value, 'preset:B');
+  assert.equal(ui.get('side-preset').value, 'preset:A');
   assert.deepEqual(
     ui.get('subagent-preset').children.map(option => [option.textContent, option.value]),
     [['跟随父/模式默认', 'inherit'], ['不启用预设注入', 'disabled'], ['Preset A', 'preset:A'], ['Preset B', 'preset:B']],
   );
+  assert.deepEqual(
+    ui.get('side-preset').children.map(option => [option.textContent, option.value]),
+    [['跟随父/模式默认', 'inherit'], ['不启用预设注入', 'disabled'], ['Preset A', 'preset:A'], ['Preset B', 'preset:B']],
+  );
 
-  // Change selection to disabled and trigger explicit save.
+  // Change subagent selection to disabled and trigger explicit save.
   ui.get('subagent-preset').value = 'disabled';
   ui.get('subagent-preset').onchange();
   assert.match(ui.get('status').textContent, /Subagent 预设尚未保存/);
@@ -296,11 +313,25 @@ test('subagent preset control renders options, marks dirty, and persists on save
   assert.equal(ui.get('subagent-preset').value, 'disabled');
   assert.match(ui.get('status').textContent, /Subagent 预设已保存/);
 
-  // Change selection back to preset:A and trigger global autosave.
+  // Change /side selection to disabled and trigger explicit save.
+  ui.get('side-preset').value = 'disabled';
+  ui.get('side-preset').onchange();
+  assert.match(ui.get('status').textContent, /\/side 预设尚未保存/);
+  await ui.get('save-side-preset').onclick();
+  assert.deepEqual(requests.at(-1), { revision: 2, action: 'save-side-preset', mode: 'disabled', presetId: null });
+  assert.equal(ui.get('side-preset').value, 'disabled');
+  assert.match(ui.get('status').textContent, /\/side 预设已保存/);
+
+  // Change both selections and trigger global autosave.
   ui.get('subagent-preset').value = 'preset:A';
   ui.get('subagent-preset').onchange();
+  ui.get('side-preset').value = 'preset:B';
+  ui.get('side-preset').onchange();
   assert.equal(await ui.saveGlobal(), true);
-  assert.deepEqual(requests.at(-1), { revision: 2, action: 'save-subagent-preset', mode: 'preset', presetId: 'A' });
+  assert.deepEqual(requests.slice(-2), [
+    { revision: 3, action: 'save-subagent-preset', mode: 'preset', presetId: 'A' },
+    { revision: 4, action: 'save-side-preset', mode: 'preset', presetId: 'B' },
+  ]);
   assert.match(ui.get('status').textContent, /全部配置已自动保存/);
 });
 

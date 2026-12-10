@@ -37,6 +37,9 @@ test('PresetStore normalizes subagent preset fields and legacy state', async () 
     assert.equal(fresh.subagentPresetMode, 'inherit');
     assert.equal(fresh.subagentPresetId, null);
     assert.equal(fresh.subagentPresetSince, 0);
+    assert.equal(fresh.sidePresetMode, 'inherit');
+    assert.equal(fresh.sidePresetId, null);
+    assert.equal(fresh.sidePresetSince, 0);
 
     // Invalid mode or missing preset resets to inherit; disabled clears presetId; bad since resets to 0.
     await writeFile(file, JSON.stringify({
@@ -45,11 +48,17 @@ test('PresetStore normalizes subagent preset fields and legacy state', async () 
       subagentPresetMode: 'preset',
       subagentPresetId: 'missing',
       subagentPresetSince: 12345,
+      sidePresetMode: 'preset',
+      sidePresetId: 'missing',
+      sidePresetSince: 12345,
     }));
     const missingPreset = await new PresetStore(file).read();
     assert.equal(missingPreset.subagentPresetMode, 'inherit');
     assert.equal(missingPreset.subagentPresetId, null);
     assert.equal(missingPreset.subagentPresetSince, 0);
+    assert.equal(missingPreset.sidePresetMode, 'inherit');
+    assert.equal(missingPreset.sidePresetId, null);
+    assert.equal(missingPreset.sidePresetSince, 0);
 
     await writeFile(file, JSON.stringify({
       version: 1,
@@ -57,11 +66,17 @@ test('PresetStore normalizes subagent preset fields and legacy state', async () 
       subagentPresetMode: 'disabled',
       subagentPresetId: 'A',
       subagentPresetSince: -10,
+      sidePresetMode: 'disabled',
+      sidePresetId: 'A',
+      sidePresetSince: -10,
     }));
     const disabledState = await new PresetStore(file).read();
     assert.equal(disabledState.subagentPresetMode, 'disabled');
     assert.equal(disabledState.subagentPresetId, null);
     assert.equal(disabledState.subagentPresetSince, 0);
+    assert.equal(disabledState.sidePresetMode, 'disabled');
+    assert.equal(disabledState.sidePresetId, null);
+    assert.equal(disabledState.sidePresetSince, 0);
 
     await writeFile(file, JSON.stringify({
       version: 1,
@@ -69,11 +84,17 @@ test('PresetStore normalizes subagent preset fields and legacy state', async () 
       subagentPresetMode: 'bogus',
       subagentPresetId: 'A',
       subagentPresetSince: 500,
+      sidePresetMode: 'bogus',
+      sidePresetId: 'A',
+      sidePresetSince: 500,
     }));
     const bogusState = await new PresetStore(file).read();
     assert.equal(bogusState.subagentPresetMode, 'inherit');
     assert.equal(bogusState.subagentPresetId, null);
     assert.equal(bogusState.subagentPresetSince, 0);
+    assert.equal(bogusState.sidePresetMode, 'inherit');
+    assert.equal(bogusState.sidePresetId, null);
+    assert.equal(bogusState.sidePresetSince, 0);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -279,6 +300,95 @@ test('subagent preset setting applies only to subsequently launched subagents an
 
     await h.postApi({ action: 'select-session-preset', sessionId: 'new-sub-off', presetId: 'B' });
     assert.equal(await h.send('new-sub-off', 'after manual bind'), 'Opening B');
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('side preset setting applies independently to new /side sessions without affecting parent or subagents', async () => {
+  const h = await createSubagentHarness(state => {
+    state.presets = [
+      presetRecord('A', 'Preset A', 'Opening A'),
+      presetRecord('B', 'Preset B', 'Opening B'),
+      presetRecord('C', 'Preset C', 'Opening C'),
+    ];
+    state.selectedPresetId = 'A';
+    state.defaultPresetId = 'A';
+  });
+  try {
+    h.registerSession('parent-main', { agentPreset: 'st-preset', createdAt: 1000 });
+    h.registerSession('old-side-unpinned', { agentPreset: 'st-preset', origin: 'side', parentSession: 'parent-main', createdAt: 1000 });
+    h.registerSession('old-side-pinned', { agentPreset: 'st-preset', origin: 'side', parentSession: 'parent-main', createdAt: 2000 });
+    assert.equal(await h.send('old-side-pinned'), 'Opening A');
+
+    const initialGet = await h.getApi('?sessionId=parent-main');
+    assert.equal(initialGet.sidePresetMode, 'inherit');
+    assert.equal(initialGet.sidePresetId, null);
+    assert.equal(initialGet.sidePresetSince, 0);
+
+    await h.postApi({ action: 'save-side-preset', mode: 'invalid', presetId: null }, 400);
+    await h.postApi({ action: 'save-side-preset', mode: 'preset', presetId: 'nonexistent' }, 400);
+
+    // Configure subagent = B and /side = C simultaneously.
+    const savedSub = await h.postApi({ action: 'save-subagent-preset', mode: 'preset', presetId: 'B' });
+    const savedSide = await h.postApi({ action: 'save-side-preset', mode: 'preset', presetId: 'C' });
+    assert.equal(savedSide.sidePresetMode, 'preset');
+    assert.equal(savedSide.sidePresetId, 'C');
+    const sinceSide = savedSide.sidePresetSince;
+    assert.ok(sinceSide > 0);
+    assert.equal((await h.postApi({ action: 'save-side-preset', mode: 'preset', presetId: 'C' })).sidePresetSince, sinceSide);
+
+    // Existing /side sessions and parent stay on A; new subagent gets B; new /side (st-preset or standard) gets C.
+    assert.equal(await h.send('parent-main'), 'Opening A');
+    assert.equal(await h.send('old-side-unpinned'), 'Opening A');
+    assert.equal(await h.send('old-side-pinned'), 'Opening A');
+
+    h.registerSession('new-sub', { agentPreset: 'standard', origin: 'subagent', parentSession: 'parent-main', createdAt: savedSub.subagentPresetSince + 10 });
+    h.registerSession('new-side-st', { agentPreset: 'st-preset', origin: 'side', parentSession: 'parent-main', createdAt: sinceSide + 10 });
+    h.registerSession('new-side-std', { agentPreset: 'standard', origin: 'side', parentSession: 'parent-main', createdAt: sinceSide + 20 });
+    assert.equal(await h.send('new-sub'), 'Opening B');
+    assert.equal(await h.send('new-side-st'), 'Opening C');
+    assert.equal(await h.send('new-side-std'), 'Opening C');
+
+    // Picker, preset_read, and display-config reflect C for an unpinned /side session.
+    h.registerSession('new-side-preview', { agentPreset: 'standard', origin: 'side', parentSession: 'parent-main', createdAt: sinceSide + 30 });
+    const pickerSide = await h.getApi('?picker&sessionId=new-side-preview');
+    assert.equal(pickerSide.presetId, 'C');
+    assert.equal(pickerSide.enabled, true);
+    const readTool = h.tools.get('preset_read');
+    const readCurrent = JSON.parse(await readTool.execute({ action: 'current' }, { agent: h.agents.get('new-side-preview') }));
+    assert.equal(readCurrent.presetId, 'C');
+    const displaySide = await h.getDisplay('new-side-preview');
+    assert.equal(displaySide.presetId, 'C');
+
+    // Changing /side preset to B does not change already-pinned new-side-st/std.
+    await h.postApi({ action: 'save-side-preset', mode: 'preset', presetId: 'B' });
+    assert.equal(await h.send('new-side-st'), 'Opening C');
+    assert.equal(await h.send('new-side-std'), 'Opening C');
+
+    // Deleting Preset C leaves sidePresetMode = 'preset' on B, then deleting B resets sidePresetMode to inherit.
+    await h.postApi({ action: 'delete-preset', id: 'C' });
+    assert.equal((await h.getApi()).sidePresetMode, 'preset');
+    await h.postApi({ action: 'delete-preset', id: 'B' });
+    const afterDeleteB = await h.getApi();
+    assert.equal(afterDeleteB.sidePresetMode, 'inherit');
+    assert.equal(afterDeleteB.sidePresetId, null);
+    assert.equal(afterDeleteB.sidePresetSince, 0);
+
+    // Setting /side = disabled skips injection and pins enabled: false across revert to inherit.
+    const disabledSave = await h.postApi({ action: 'save-side-preset', mode: 'disabled', presetId: null });
+    h.registerSession('new-side-off', { agentPreset: 'st-preset', origin: 'side', parentSession: 'parent-main', createdAt: disabledSave.sidePresetSince + 10 });
+    assert.equal((await h.getApi('?picker&sessionId=new-side-off')).enabled, false);
+    assert.equal((await h.getDisplay('new-side-off')).presetId, null);
+    assert.equal(await h.send('new-side-off', 'plain side'), 'plain side');
+
+    await h.postApi({ action: 'save-side-preset', mode: 'inherit', presetId: null });
+    assert.equal(await h.send('new-side-off', 'follow-up side'), 'follow-up side');
+
+    // Manual /preset on and select-session-preset override still work on /side sessions.
+    const presetCmd = h.commands.get('preset');
+    assert.equal((await presetCmd.handler({ rawInput: 'on', agent: h.agents.get('new-side-off') })).kind, 'success');
+    assert.equal(await h.send('new-side-off', 'after /preset on'), 'Opening A');
   } finally {
     await h.cleanup();
   }

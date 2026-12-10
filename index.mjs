@@ -133,6 +133,9 @@ function degradedPayload(reason) {
         subagentPresetMode: 'inherit',
         subagentPresetId: null,
         subagentPresetSince: 0,
+        sidePresetMode: 'inherit',
+        sidePresetId: null,
+        sidePresetSince: 0,
         postToolPrefixMode: 'inherit',
         postToolPrefixText: '',
         deepseekSafetyCheck: 'omit',
@@ -371,7 +374,7 @@ export async function apply(ctx, config = {}) {
         const explicit = ownGet(initial.bindings, sessionId);
         const effectiveBinding = (state) => resolveSessionBinding(state, session, sessionId);
         const wantsPreset = Boolean(effectiveBinding(initial)?.enabled);
-        const needsDisablePin = !explicit && subagentPresetOverride(initial, session).kind === 'disabled';
+        const needsDisablePin = !explicit && sessionOriginPresetOverride(initial, session).kind === 'disabled';
         const catalogChanged = observed.length > 0 && !sameCatalog(initial.toolCatalogs[modeId] ?? [], editableToolCatalog([initial.toolCatalogs, { [modeId]: observed }])[modeId]);
         let compiled = null;
         let requestState = initial;
@@ -430,14 +433,14 @@ export async function apply(ctx, config = {}) {
                     changed = true;
                 let binding = ownGet(current.bindings, sessionId);
                 if (!binding) {
-                    const subagent = subagentPresetOverride(current, session);
-                    if (subagent.kind === 'disabled') {
+                    const originOverride = sessionOriginPresetOverride(current, session);
+                    if (originOverride.kind === 'disabled') {
                         binding = { enabled: false, presetId: '', characterId: null, values: {}, markers: {} };
                         assign(current.bindings, sessionId, binding);
                         changed = true;
                     }
-                    else if (subagent.kind === 'preset') {
-                        binding = { enabled: true, presetId: subagent.record.id, characterId: null, values: {}, markers: {} };
+                    else if (originOverride.kind === 'preset') {
+                        binding = { enabled: true, presetId: originOverride.record.id, characterId: null, values: {}, markers: {} };
                         assign(current.bindings, sessionId, binding);
                         changed = true;
                     }
@@ -626,11 +629,11 @@ export async function apply(ctx, config = {}) {
         if (explicit)
             return explicit;
         const session = ctx.sessions.get(sessionId);
-        const subagent = subagentPresetOverride(state, session);
-        if (subagent.kind === 'disabled')
+        const originOverride = sessionOriginPresetOverride(state, session);
+        if (originOverride.kind === 'disabled')
             return undefined;
-        if (subagent.kind === 'preset')
-            return bindingFromRecord(subagent.record);
+        if (originOverride.kind === 'preset')
+            return bindingFromRecord(originOverride.record);
         return defaultBinding(state, sessionModeId(session));
     });
     const assets = new Map([
@@ -771,13 +774,13 @@ export async function apply(ctx, config = {}) {
                     if (url.searchParams.has('picker')) {
                         const mode = inputMode || liveMode;
                         const binding = lastBinding;
-                        const subagent = !binding ? subagentPresetOverride(state, session) : { kind: 'none' };
-                        const defaultPreset = subagent.kind === 'preset' ? subagent.record
-                            : subagent.kind === 'disabled' ? undefined : defaultRecord(state, mode);
+                        const originOverride = !binding ? sessionOriginPresetOverride(state, session) : { kind: 'none' };
+                        const defaultPreset = originOverride.kind === 'preset' ? originOverride.record
+                            : originOverride.kind === 'disabled' ? undefined : defaultRecord(state, mode);
                         const presetId = binding?.presetId || defaultPreset?.id || null;
                         const picked = state.presets.find(record => record.id === (url.searchParams.get('presetId') ?? presetId));
-                        const automatic = subagent.kind === 'preset' ? true
-                            : subagent.kind === 'disabled' ? false
+                        const automatic = originOverride.kind === 'preset' ? true
+                            : originOverride.kind === 'disabled' ? false
                                 : session && mode === sessionModeId(session)
                                     ? shouldAutoEnable(state, session) : state.autoEnableModes.includes(mode);
                         const modes = await agentModeRows(ctx);
@@ -825,6 +828,9 @@ export async function apply(ctx, config = {}) {
                         subagentPresetMode: state.subagentPresetMode,
                         subagentPresetId: state.subagentPresetId,
                         subagentPresetSince: state.subagentPresetSince,
+                        sidePresetMode: state.sidePresetMode,
+                        sidePresetId: state.sidePresetId,
+                        sidePresetSince: state.sidePresetSince,
                         presetMode: liveMode === AGENT_PRESET_ID,
                         sessionMode: liveMode,
                         agentModes: modes,
@@ -1306,6 +1312,11 @@ export async function apply(ctx, config = {}) {
                             state.subagentPresetId = null;
                             state.subagentPresetSince = 0;
                         }
+                        if (state.sidePresetMode === 'preset' && state.sidePresetId === removed.id) {
+                            state.sidePresetMode = 'inherit';
+                            state.sidePresetId = null;
+                            state.sidePresetSince = 0;
+                        }
                         for (const [sessionId, binding] of Object.entries(state.bindings)) {
                             if (binding?.presetId !== removed.id)
                                 continue;
@@ -1451,31 +1462,10 @@ export async function apply(ctx, config = {}) {
                         return { revision: state.revision, modeDefaultPresets: state.modeDefaultPresets };
                     }
                     if (body.action === 'save-subagent-preset') {
-                        const mode = body.mode;
-                        if (mode !== 'inherit' && mode !== 'disabled' && mode !== 'preset') {
-                            throw new Error('请选择有效的 Subagent 预设模式');
-                        }
-                        let presetId = null;
-                        if (mode === 'preset') {
-                            const preset = state.presets.find(record => record.id === body.presetId);
-                            if (!preset)
-                                throw new Error('请选择有效的预设');
-                            presetId = preset.id;
-                        }
-                        const changed = state.subagentPresetMode !== mode || state.subagentPresetId !== presetId;
-                        state.subagentPresetMode = mode;
-                        state.subagentPresetId = presetId;
-                        if (mode === 'inherit')
-                            state.subagentPresetSince = 0;
-                        else if (changed)
-                            state.subagentPresetSince = Date.now();
-                        state.revision++;
-                        return {
-                            revision: state.revision,
-                            subagentPresetMode: state.subagentPresetMode,
-                            subagentPresetId: state.subagentPresetId,
-                            subagentPresetSince: state.subagentPresetSince,
-                        };
+                        return applyOriginPresetSave(state, body, 'Subagent', 'subagentPresetMode', 'subagentPresetId', 'subagentPresetSince');
+                    }
+                    if (body.action === 'save-side-preset') {
+                        return applyOriginPresetSave(state, body, '/side', 'sidePresetMode', 'sidePresetId', 'sidePresetSince');
                     }
                     if (body.action === 'select-session-preset') {
                         const sessionId = typeof body.sessionId === 'string' ? body.sessionId : '';
@@ -1912,8 +1902,32 @@ function defaultBinding(state, modeId) {
     const record = defaultRecord(state, modeId);
     return record ? bindingFromRecord(record) : undefined;
 }
-function isSubagentSession(session) {
-    return session?.header?.origin === 'subagent';
+function applyOriginPresetSave(state, body, label, modeKey, idKey, sinceKey) {
+    const mode = body.mode;
+    if (mode !== 'inherit' && mode !== 'disabled' && mode !== 'preset') {
+        throw new Error(`请选择有效的 ${label} 预设模式`);
+    }
+    let presetId = null;
+    if (mode === 'preset') {
+        const preset = state.presets.find(record => record.id === body.presetId);
+        if (!preset)
+            throw new Error('请选择有效的预设');
+        presetId = preset.id;
+    }
+    const changed = state[modeKey] !== mode || state[idKey] !== presetId;
+    state[modeKey] = mode;
+    state[idKey] = presetId;
+    if (mode === 'inherit')
+        state[sinceKey] = 0;
+    else if (changed)
+        state[sinceKey] = Date.now();
+    state.revision++;
+    return {
+        revision: state.revision,
+        [modeKey]: state[modeKey],
+        [idKey]: state[idKey],
+        [sinceKey]: state[sinceKey],
+    };
 }
 function sessionCreatedAt(session) {
     const raw = session?.header?.createdAt;
@@ -1925,35 +1939,41 @@ function sessionCreatedAt(session) {
     const parsed = Date.parse(String(raw));
     return Number.isFinite(parsed) ? parsed : Number.POSITIVE_INFINITY;
 }
-function subagentPresetOverride(state, session) {
-    if (!isSubagentSession(session) || state.subagentPresetMode === 'inherit')
+function sessionOriginPresetOverride(state, session) {
+    const origin = session?.header?.origin;
+    const config = origin === 'subagent'
+        ? { mode: state.subagentPresetMode, presetId: state.subagentPresetId, since: state.subagentPresetSince }
+        : origin === 'side'
+            ? { mode: state.sidePresetMode, presetId: state.sidePresetId, since: state.sidePresetSince }
+            : undefined;
+    if (!config || config.mode === 'inherit')
         return { kind: 'none' };
-    const since = Number(state.subagentPresetSince ?? 0);
+    const since = Number(config.since ?? 0);
     if (sessionCreatedAt(session) < (Number.isFinite(since) ? since : 0))
         return { kind: 'none' };
-    if (state.subagentPresetMode === 'disabled')
+    if (config.mode === 'disabled')
         return { kind: 'disabled' };
-    if (state.subagentPresetMode === 'preset') {
-        const record = state.presets.find(p => p.id === state.subagentPresetId);
+    if (config.mode === 'preset') {
+        const record = state.presets.find(p => p.id === config.presetId);
         if (record)
             return { kind: 'preset', record };
     }
     return { kind: 'none' };
 }
 function defaultRecordForSession(state, session, modeId) {
-    const subagent = subagentPresetOverride(state, session);
-    if (subagent.kind === 'preset')
-        return subagent.record;
-    if (subagent.kind === 'disabled')
+    const originOverride = sessionOriginPresetOverride(state, session);
+    if (originOverride.kind === 'preset')
+        return originOverride.record;
+    if (originOverride.kind === 'disabled')
         return undefined;
     return defaultRecord(state, modeId ?? sessionModeId(session));
 }
 function autoBindingForSession(state, session, modeIdOverride) {
-    const subagent = subagentPresetOverride(state, session);
-    if (subagent.kind === 'disabled')
+    const originOverride = sessionOriginPresetOverride(state, session);
+    if (originOverride.kind === 'disabled')
         return undefined;
-    if (subagent.kind === 'preset')
-        return bindingFromRecord(subagent.record);
+    if (originOverride.kind === 'preset')
+        return bindingFromRecord(originOverride.record);
     return shouldAutoEnable(state, session) ? defaultBinding(state, modeIdOverride ?? sessionModeId(session)) : undefined;
 }
 function resolveSessionBinding(state, session, sessionId) {
