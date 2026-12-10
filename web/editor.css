@@ -494,6 +494,13 @@ summary { cursor: pointer; }
 .config-card > summary { font-weight: 650; color: var(--heading); }
 .config-card > button { margin-top: 10px; }
 .config-card code { overflow-wrap: anywhere; background: var(--bg-subtle); padding: 1px 5px; border-radius: 4px; font-size: 12px; }
+.config-subsection { border-top: 1px solid var(--border); margin-top: 14px; padding-top: 12px; }
+.config-subsection-title { font-size: 12px; font-weight: 600; color: var(--heading); margin: 0 0 8px; }
+.default-preset-item + .default-preset-item { margin-top: 14px; }
+.default-preset-row { align-items: flex-end; margin: 0; }
+.default-preset-row select,
+.default-preset-row button { min-height: 34px; font-size: 13px; padding: 6px 11px; line-height: 1.35; }
+.default-preset-hint { margin: 5px 0 0; line-height: 1.5; }
 
 .check-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px; margin: 10px 0; }
 .check-entry { display: flex; align-items: flex-start; gap: 8px; border: 1px solid var(--border); border-radius: 9px; padding: 9px 10px; color: var(--text); font-size: 13px; background: var(--bg-subtle); transition: border-color .14s, background .14s; cursor: pointer; }
