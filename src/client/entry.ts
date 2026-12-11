@@ -18,7 +18,7 @@ type RightSidebar = {
   openTab(kind: string, options: { destination: 'sidebar' }): void;
 };
 type RequestConfigForm = {
-  getSnapshot(): { status: 'loading' | 'ready' | 'unavailable'; writable: boolean; value?: { requestUserAgent?: string };
+  getSnapshot(): { status: 'loading' | 'ready' | 'unavailable'; writable: boolean; value?: { requestUserAgent?: string; chatFillMissingReasoning?: boolean };
     base?: unknown; user?: unknown; revision?: number };
   subscribe(notify: () => void): () => void;
   mutate(ops: readonly ({ op: 'set'; path: readonly string[]; value: unknown } | { op: 'unset'; path: readonly string[] })[],
@@ -27,9 +27,10 @@ type RequestConfigForm = {
 type RequestFormState = {
   available: boolean; writable: boolean; saving: boolean; dirty: boolean; invalid: boolean; failed: boolean;
   field: { text: string; invalid: boolean; overridden: boolean };
+  missingReasoning: { text: string; invalid: boolean; overridden: boolean };
 };
 type RequestFormModel = {
-  shell(): Omit<RequestFormState, 'field'>;
+  shell(): Omit<RequestFormState, 'field' | 'missingReasoning'>;
   field(name: string): RequestFormState['field'];
   bind(project: () => RequestFormState): { getSnapshot(): RequestFormState; subscribe(notify: () => void): () => void };
   actions(): { edit(field: string, text: string): void; resetField(field: string): void; save(): void; discard(): void };
@@ -69,12 +70,13 @@ type PickerEditDraft = {
   id: 'dsh-preset-enhance',
   factory: (require: (name: string) => unknown) => {
     const React = require('react') as ReactApi;
-    const { Button, Input, IconCheckOutlineRegular, IconSearchOutlineRegular, SettingsForm, SettingsValueField,
+    const { Button, Input, Switch, IconCheckOutlineRegular, IconSearchOutlineRegular, SettingsForm, SettingsValueField,
       SettingsFormModel: HostSettingsFormModel } = require('@deepseek-ai/dsh-client-ui-primitives') as Record<string, unknown>;
     const SettingsFormModel = HostSettingsFormModel as new (form: RequestConfigForm, fields: {
-      field: string; format(value: unknown): string; parse(text: string): { kind: 'set'; value: string } | undefined;
+      field: string; format(value: unknown): string; parse(text: string): { kind: 'set'; value: string | boolean } | undefined;
     }[]) => RequestFormModel;
     const userAgentField = 'requestUserAgent';
+    const missingReasoningField = 'chatFillMissingReasoning';
     const LOCK_STYLE_ATTRIBUTE = 'data-preset-enhance-resize-lock';
     const LOCK_STATE_KEY = '__dshPresetEnhanceResizeLock';
     const WORKBENCH_TITLE = '预设查看与编辑';
@@ -713,7 +715,7 @@ type PickerEditDraft = {
         onClick: () => { if (sessionId && sidebar.mounted.getSnapshot() === sessionId) sidebar.openTab(pickerKind, { destination: 'sidebar' }); },
       }, '预设');
     }
-    function RequestUserAgentSettings({ store, actions }: {
+    function RequestSettings({ store, actions }: {
       store: ReturnType<RequestFormModel['bind']>;
       actions: ReturnType<RequestFormModel['actions']>;
     }) {
@@ -733,7 +735,14 @@ type PickerEditDraft = {
         disabled: !state.writable || state.saving,
         onEdit: (text: string) => actions.edit(userAgentField, text),
         onReset: () => actions.resetField(userAgentField),
-      }));
+      }), React.createElement('div', {
+        style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' },
+      }, React.createElement('span', null, 'Chat 自动补全缺失思考块'), React.createElement(Switch, {
+        checked: state.missingReasoning.text !== 'false',
+        label: 'Chat 自动补全缺失思考块',
+        disabled: !state.writable || state.saving,
+        onChange: (enabled: boolean) => actions.edit(missingReasoningField, String(enabled)),
+      })));
     }
     return { inject: ['slots', 'conversation'], apply(ctx: ClientContext) {
       hostSlots = ctx.slots;
@@ -745,13 +754,17 @@ type PickerEditDraft = {
           field: userAgentField,
           format: value => typeof value === 'string' ? value : '',
           parse: text => /^[\x20-\x7e]*$/u.test(text) ? { kind: 'set', value: text } : undefined,
+        }, {
+          field: missingReasoningField,
+          format: value => String(value !== false),
+          parse: text => text === 'true' || text === 'false' ? { kind: 'set', value: text === 'true' } : undefined,
         }]);
-        const store = model.bind(() => ({ ...model.shell(), field: model.field(userAgentField) }));
+        const store = model.bind(() => ({ ...model.shell(), field: model.field(userAgentField), missingReasoning: model.field(missingReasoningField) }));
         const actions = model.actions();
         scoped.effect?.(() => () => model.dispose());
         scoped.slots.inject('plugins.bundle.config', () => scoped.slots.register({
           name: 'plugins.bundle.config', key: 'dsh-preset-enhance',
-        }, () => React.createElement(RequestUserAgentSettings, { store, actions })));
+        }, () => React.createElement(RequestSettings, { store, actions })));
       });
       ctx.inject?.(['slots', 'sidebarRightTabs', 'sidebarRight', 'layout'], scoped => {
         const sidebar = scoped.sidebarRight!;

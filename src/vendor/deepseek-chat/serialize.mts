@@ -17,6 +17,7 @@ import type { ImageWireLocation } from './request-files.mjs';
 export interface RequestDefaults {
   thinking?: 'enabled' | 'disabled';
   reasoningEffort?: 'off' | 'low' | 'high' | 'max';
+  fillMissingReasoning?: boolean;
 }
 
 interface ResolvedThinking {
@@ -198,9 +199,9 @@ function assertTextOnly(blocks: readonly ContentBlock[]): void {
 }
 
 /** Serialize one assistant message (text + reasoning + tool calls). */
-function serializeAssistant(message: Message): WireMessage {
+function serializeAssistant(message: Message, defaults: RequestDefaults): WireMessage {
   const text = flattenText(message.content);
-  const reasoning = message.content.flatMap(block => block.type === 'reasoning' ? [String((block as { text: unknown }).text)] : []).join('');
+  const reasoning = message.content.flatMap(block => block.type === 'reasoning' ? [String((block as { text: unknown }).text)] : []);
   const toolCalls = message.content.flatMap(block => {
     if (block.type !== 'tool-call') return [];
     const call = block as ToolCallBlock;
@@ -211,8 +212,8 @@ function serializeAssistant(message: Message): WireMessage {
     // Text-less turns send "" (never null): a null content with no tool_calls
     // is rejected by the API and would brick every later turn of the session.
     content: text,
-    // Preset-authored replies may have no reasoning; DeepSeek still requires the field.
-    reasoning_content: reasoning,
+    // Tool-enabled requests also require reasoning on assistant rows without a tool call.
+    ...(reasoning.length > 0 || defaults.fillMissingReasoning !== false ? { reasoning_content: reasoning.join('') } : {}),
     ...toolCalls.length > 0 ? { tool_calls: toolCalls } : {},
   };
 }
@@ -243,7 +244,7 @@ function requiredToolCallId(message: Message): string {
 }
 
 /** Serialize the conversation; tool results become standalone role:tool messages. */
-export function serializeMessages(messages: readonly Message[]): WireMessage[] {
+export function serializeMessages(messages: readonly Message[], defaults: RequestDefaults = {}): WireMessage[] {
   const wire: WireMessage[] = [];
   for (const message of messages) {
     assertTextOnly(message.content);
@@ -254,7 +255,7 @@ export function serializeMessages(messages: readonly Message[]): WireMessage[] {
     // skip it rather than fail or mislabel it.
 if (message.role === 'developer') continue;
     if (message.role === 'system') { wire.push({ role: 'system', content: flattenText(message.content) }); continue; }
-    if (message.role === 'assistant') { wire.push(serializeAssistant(message)); continue; }
+    if (message.role === 'assistant') { wire.push(serializeAssistant(message, defaults)); continue; }
     const toolResults = message.content.filter(block => block.type === 'tool-result');
     const text = flattenText(message.content);
     if (message.role === 'tool' && toolResults.length === 0) {
@@ -425,6 +426,7 @@ export function serializeMessagesWithImages(
   messages: readonly Message[],
   images: ImageSerializationOptions,
   fileIds: ResolvedFileIds = EMPTY_FILE_IDS,
+  defaults: RequestDefaults = {},
 ): WireMessage[] {
   const wire: WireMessage[] = [];
   let pendingToolImages: WireImageContentPart[] = [];
@@ -438,7 +440,7 @@ export function serializeMessagesWithImages(
     if (message.role === 'developer') continue;
     const nextImage = { value: 0 };
     if (message.role === 'system') { flushToolImages(); wire.push({ role: 'system', content: flattenText(message.content) }); continue; }
-    if (message.role === 'assistant') { flushToolImages(); wire.push(serializeAssistant(message)); continue; }
+    if (message.role === 'assistant') { flushToolImages(); wire.push(serializeAssistant(message, defaults)); continue; }
     const regular = message.content.filter(block => block.type !== 'tool-result');
     const toolResults = message.content.filter(block => block.type === 'tool-result');
     // A tool message carrying its own content (an image a tool returned at top level) stays a
@@ -492,7 +494,7 @@ function requestWithMessages(options: GenerateOptions, messages: WireMessage[], 
 export function serializeRequest(options: GenerateOptions, defaults: RequestDefaults = {}): WireRequest {
   const messages: WireMessage[] = [];
   if (options.system !== undefined) messages.push({ role: 'system', content: options.system });
-  messages.push(...serializeMessages(options.messages));
+  messages.push(...serializeMessages(options.messages, defaults));
   return requestWithMessages(options, messages, defaults);
 }
 
@@ -596,6 +598,6 @@ function imageRequest(
 ): WireRequest {
   const messages: WireMessage[] = [];
   if (options.system !== undefined) messages.push({ role: 'system', content: options.system });
-  messages.push(...serializeMessagesWithImages(requestMessages, images, fileIds));
+  messages.push(...serializeMessagesWithImages(requestMessages, images, fileIds, defaults));
   return requestWithMessages(options, messages, defaults);
 }

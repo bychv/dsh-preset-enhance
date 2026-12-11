@@ -227,6 +227,7 @@ export class DeepSeekChatAdapter {
       ...attribution,
     };
     const defaults: RequestDefaults = {
+      fillMissingReasoning: connection.fillMissingReasoning,
       ...connection.thinking === undefined ? {} : { thinking: connection.thinking },
       ...connection.reasoningEffort === undefined ? {} : { reasoningEffort: connection.reasoningEffort },
     };

@@ -138,9 +138,9 @@ function assertTextOnly(blocks) {
     }
 }
 /** Serialize one assistant message (text + reasoning + tool calls). */
-function serializeAssistant(message) {
+function serializeAssistant(message, defaults) {
     const text = flattenText(message.content);
-    const reasoning = message.content.flatMap(block => block.type === 'reasoning' ? [String(block.text)] : []).join('');
+    const reasoning = message.content.flatMap(block => block.type === 'reasoning' ? [String(block.text)] : []);
     const toolCalls = message.content.flatMap(block => {
         if (block.type !== 'tool-call')
             return [];
@@ -152,8 +152,8 @@ function serializeAssistant(message) {
         // Text-less turns send "" (never null): a null content with no tool_calls
         // is rejected by the API and would brick every later turn of the session.
         content: text,
-        // Preset-authored replies may have no reasoning; DeepSeek still requires the field.
-        reasoning_content: reasoning,
+        // Tool-enabled requests also require reasoning on assistant rows without a tool call.
+        ...(reasoning.length > 0 || defaults.fillMissingReasoning !== false ? { reasoning_content: reasoning.join('') } : {}),
         ...toolCalls.length > 0 ? { tool_calls: toolCalls } : {},
     };
 }
@@ -182,7 +182,7 @@ function requiredToolCallId(message) {
     return id;
 }
 /** Serialize the conversation; tool results become standalone role:tool messages. */
-export function serializeMessages(messages) {
+export function serializeMessages(messages, defaults = {}) {
     const wire = [];
     for (const message of messages) {
         assertTextOnly(message.content);
@@ -198,7 +198,7 @@ export function serializeMessages(messages) {
             continue;
         }
         if (message.role === 'assistant') {
-            wire.push(serializeAssistant(message));
+            wire.push(serializeAssistant(message, defaults));
             continue;
         }
         const toolResults = message.content.filter(block => block.type === 'tool-result');
@@ -337,7 +337,7 @@ function userContent(parts) {
 }
 const TOOL_RESULT_IMAGE_TEXT = 'Attached image(s) from tool result:';
 /** Serialize image-capable history after resolving durable attachments. */
-export function serializeMessagesWithImages(messages, images, fileIds = EMPTY_FILE_IDS) {
+export function serializeMessagesWithImages(messages, images, fileIds = EMPTY_FILE_IDS, defaults = {}) {
     const wire = [];
     let pendingToolImages = [];
     const flushToolImages = () => {
@@ -358,7 +358,7 @@ export function serializeMessagesWithImages(messages, images, fileIds = EMPTY_FI
         }
         if (message.role === 'assistant') {
             flushToolImages();
-            wire.push(serializeAssistant(message));
+            wire.push(serializeAssistant(message, defaults));
             continue;
         }
         const regular = message.content.filter(block => block.type !== 'tool-result');
@@ -413,7 +413,7 @@ export function serializeRequest(options, defaults = {}) {
     const messages = [];
     if (options.system !== undefined)
         messages.push({ role: 'system', content: options.system });
-    messages.push(...serializeMessages(options.messages));
+    messages.push(...serializeMessages(options.messages, defaults));
     return requestWithMessages(options, messages, defaults);
 }
 /** Reject a request whose retained occurrences still exceed the inline budget. */
@@ -487,6 +487,6 @@ function imageRequest(options, requestMessages, images, fileIds, defaults) {
     const messages = [];
     if (options.system !== undefined)
         messages.push({ role: 'system', content: options.system });
-    messages.push(...serializeMessagesWithImages(requestMessages, images, fileIds));
+    messages.push(...serializeMessagesWithImages(requestMessages, images, fileIds, defaults));
     return requestWithMessages(options, messages, defaults);
 }

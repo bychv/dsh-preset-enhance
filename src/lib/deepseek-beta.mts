@@ -145,6 +145,7 @@ function thinkingMessages(messages: any[], enabled: boolean): any[] {
   if (!enabled) return [...messages];
   return messages.map((message: any) => {
     if (message?.role !== 'assistant') return message;
+    if (typeof message.reasoning_content === 'string' && message.reasoning_content.length > 0) return message;
     if (typeof message.content === 'string') {
       const split = splitReasoningPrefix(message.content);
       if (split.tagged) return { ...message, content: split.content, reasoning_content: split.reasoningContent };

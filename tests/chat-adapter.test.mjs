@@ -1077,3 +1077,36 @@ test('preset-authored assistant replies send empty reasoning without requiring p
   assert.equal(messages[2].reasoning_content, undefined);
   assert.equal(messages[4].reasoning_content, undefined);
 });
+
+test('Chat missing reasoning completion can be toggled and preserves existing reasoning and tool results', async () => {
+  const options = baseOptions();
+  options.tools = [{ name: 'noop', description: 'Fictional tool', parameters: { type: 'object', properties: {} } }];
+  options.messages = [
+    { role: 'assistant', content: [{ type: 'text', text: 'Fictional earlier answer' }] },
+    { role: 'assistant', content: [{ type: 'tool-call', id: 'fictional', name: 'noop', arguments: '{}' }] },
+    { role: 'tool', toolCallId: 'fictional', content: [{ type: 'text', text: 'Fictional result' }] },
+    { role: 'assistant', content: [{ type: 'reasoning', text: 'Fictional reasoning' }, { type: 'reasoning', text: ' continued' }] },
+    { role: 'assistant', content: [{ type: 'reasoning', text: '' }, { type: 'text', text: 'Explicit empty reasoning' }] },
+    { role: 'user', content: [{ type: 'text', text: 'Continue' }] },
+  ];
+  const original = structuredClone(options);
+  for (const enabled of [true, false]) {
+    const { adapter, requests } = makeAdapter(() => sseResponse([textChunk('done'), '[DONE]']), { fillMissingReasoning: enabled });
+    await collect(adapter.stream(options));
+    const messages = requests[0].body.messages;
+    for (const index of [0, 1]) {
+      assert.equal(Object.hasOwn(messages[index], 'reasoning_content'), enabled);
+      if (enabled) assert.equal(messages[index].reasoning_content, '');
+    }
+    assert.equal(messages[3].reasoning_content, 'Fictional reasoning continued');
+    assert.equal(messages[4].reasoning_content, '');
+    assert.equal(messages[2].tool_call_id, 'fictional');
+    assert.equal(messages[2].reasoning_content, undefined);
+    const imagePath = serializeRequestWithImages(options, {
+      representation: { kind: 'base64' }, requestImages: new Map(), maxRequestImageBytes: 1024,
+    }, { fillMissingReasoning: enabled });
+    assert.deepEqual(imagePath.messages.filter(message => message.role === 'assistant'),
+      messages.filter(message => message.role === 'assistant'));
+  }
+  assert.deepEqual(options, original);
+});

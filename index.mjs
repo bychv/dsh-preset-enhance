@@ -194,7 +194,9 @@ export async function apply(ctx, config = {}) {
     const chatModels = createChatModelCatalog(ctx, config);
     const chatConnection = () => {
         const baseURL = process.env.DEEPSEEK_BASE_URL?.trim();
-        return resolveChatConnection({ ...(baseURL ? { baseURL } : {}), models: chatModels.models() });
+        const fillMissingReasoning = config.chatFillMissingReasoning;
+        return resolveChatConnection({ ...(baseURL ? { baseURL } : {}), models: chatModels.models(),
+            fillMissingReasoning: (typeof fillMissingReasoning === 'object' ? fillMissingReasoning.get() : fillMissingReasoning) !== false });
     };
     // The upload cache is owner-private and lives next to the plugin's own state file; the
     // index is keyed by a hash of the endpoint and key, so no credential reaches disk.
@@ -939,7 +941,8 @@ export async function apply(ctx, config = {}) {
                     if (provider === DEEPSEEK_CHAT_PROVIDER_ID) {
                         try {
                             const config = chatConnection();
-                            const wire = serializeRequest(request, { thinking: config.thinking, reasoningEffort: config.reasoningEffort });
+                            const wire = serializeRequest(request, { thinking: config.thinking, reasoningEffort: config.reasoningEffort,
+                                fillMissingReasoning: config.fillMissingReasoning });
                             const prefillActive = result.assistantPrefix.active === true || current.forcePrefill === true;
                             const content = (current.deepseekBetaPrefix === true || current.forcePrefill === true) && prefillActive
                                 ? messageText(result.messages.at(-1)) : '';

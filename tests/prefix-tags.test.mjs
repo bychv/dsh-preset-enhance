@@ -45,3 +45,18 @@ test('an explicit target routes tagged and plain prefixes independently of tool 
     assert.equal(JSON.parse(disabled.init.body).messages.at(-1).content,prefix);
   }
 });
+
+test('prefill history preserves supplied reasoning when answer text starts with a thinking tag', () => {
+  const original = { role: 'assistant', content: '<think>Fictional quoted text</think>Fictional answer',
+    reasoning_content: 'Fictional actual reasoning', tool_calls: [{ id: 'fictional-call', type: 'function', function: { name: 'fixture', arguments: '{}' } }] };
+  const messages = [original, { role: 'tool', tool_call_id: 'fictional-call', content: 'Fictional result' },
+    { role: 'assistant', content: 'Fictional prefix' }];
+  const snapshot = structuredClone(messages);
+  const registry = new Map([['s', new Map([['Fictional prefix', { count: 1, mode: 'chat-completions', target: 'content' }]])]]);
+  const out = rewriteDeepSeekPrefixFetch('https://api.deepseek.com/chat/completions', {
+    method: 'POST', headers: { 'x-deepseek-harness-session-id': 's' },
+    body: JSON.stringify({ model: 'deepseek-flash', thinking: { type: 'enabled' }, messages, stream: true }),
+  }, [registry]);
+  assert.deepEqual(JSON.parse(out.init.body).messages[0], original);
+  assert.deepEqual(messages, snapshot);
+});

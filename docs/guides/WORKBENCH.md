@@ -251,6 +251,10 @@ DSH 系统正文按「当前预设 + DSH 模式」分别保存。默认按段落
 
 插件 Chat 适配器默认同步官方适配器的模型列表。DSH 设置的预设增强插件页面可直接修改或新增 Chat 模型，配置模型 ID、名称、上下文长度、最大输出及输入类型。未手动配置时跟随官方列表；重置该字段或清空列表恢复同步。模型配置由宿主管理，不随预设分享。
 
+DSH 插件设置页提供「Chat 自动补全缺失思考块」开关，默认开启。保存后从下一次 Chat 请求生效，将缺少思考块的助手消息补为 `reasoning_content: ""`，兼容带工具调用、模式切换或导入历史缺少该字段的情况。已有思考内容完整回传，补全只作用于发送副本。设置字段为 `chatFillMissingReasoning`，由宿主管理。Raw 消息预览使用相同设置。携带 `tools` 的思考模式请求要求回传所有历史助手消息的 `reasoning_content`。[DeepSeek 思考模式文档](https://api-docs.deepseek.com/zh-cn/guides/thinking_mode)
+
+工具调用历史可以没有独立的思考块。默认补全使这类历史在工具续轮、新一轮发送和会话重载后均可回传空字段。预填充桥保留历史中已有的 `reasoning_content`，即使回答正文以 `<think>` 等标签开头。验证范围见[缺失思考历史验证](../testing/2026-12-11-MISSING_REASONING.md)。
+
 
 ## SPreset 正则编辑
 

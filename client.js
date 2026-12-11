@@ -2,9 +2,10 @@ window.__ModuleLoader__.load({
     id: 'dsh-preset-enhance',
     factory: (require) => {
         const React = require('react');
-        const { Button, Input, IconCheckOutlineRegular, IconSearchOutlineRegular, SettingsForm, SettingsValueField, SettingsFormModel: HostSettingsFormModel } = require('@deepseek-ai/dsh-client-ui-primitives');
+        const { Button, Input, Switch, IconCheckOutlineRegular, IconSearchOutlineRegular, SettingsForm, SettingsValueField, SettingsFormModel: HostSettingsFormModel } = require('@deepseek-ai/dsh-client-ui-primitives');
         const SettingsFormModel = HostSettingsFormModel;
         const userAgentField = 'requestUserAgent';
+        const missingReasoningField = 'chatFillMissingReasoning';
         const LOCK_STYLE_ATTRIBUTE = 'data-preset-enhance-resize-lock';
         const LOCK_STATE_KEY = '__dshPresetEnhanceResizeLock';
         const WORKBENCH_TITLE = '预设查看与编辑';
@@ -601,7 +602,7 @@ window.__ModuleLoader__.load({
                     sidebar.openTab(pickerKind, { destination: 'sidebar' }); },
             }, '预设');
         }
-        function RequestUserAgentSettings({ store, actions }) {
+        function RequestSettings({ store, actions }) {
             const read = () => store.getSnapshot();
             const state = React.useSyncExternalStore(listener => store.subscribe(listener), read, read);
             return React.createElement(SettingsForm, {
@@ -618,7 +619,14 @@ window.__ModuleLoader__.load({
                 disabled: !state.writable || state.saving,
                 onEdit: (text) => actions.edit(userAgentField, text),
                 onReset: () => actions.resetField(userAgentField),
-            }));
+            }), React.createElement('div', {
+                style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' },
+            }, React.createElement('span', null, 'Chat 自动补全缺失思考块'), React.createElement(Switch, {
+                checked: state.missingReasoning.text !== 'false',
+                label: 'Chat 自动补全缺失思考块',
+                disabled: !state.writable || state.saving,
+                onChange: (enabled) => actions.edit(missingReasoningField, String(enabled)),
+            })));
         }
         return { inject: ['slots', 'conversation'], apply(ctx) {
                 hostSlots = ctx.slots;
@@ -630,13 +638,17 @@ window.__ModuleLoader__.load({
                             field: userAgentField,
                             format: value => typeof value === 'string' ? value : '',
                             parse: text => /^[\x20-\x7e]*$/u.test(text) ? { kind: 'set', value: text } : undefined,
+                        }, {
+                            field: missingReasoningField,
+                            format: value => String(value !== false),
+                            parse: text => text === 'true' || text === 'false' ? { kind: 'set', value: text === 'true' } : undefined,
                         }]);
-                    const store = model.bind(() => ({ ...model.shell(), field: model.field(userAgentField) }));
+                    const store = model.bind(() => ({ ...model.shell(), field: model.field(userAgentField), missingReasoning: model.field(missingReasoningField) }));
                     const actions = model.actions();
                     scoped.effect?.(() => () => model.dispose());
                     scoped.slots.inject('plugins.bundle.config', () => scoped.slots.register({
                         name: 'plugins.bundle.config', key: 'dsh-preset-enhance',
-                    }, () => React.createElement(RequestUserAgentSettings, { store, actions })));
+                    }, () => React.createElement(RequestSettings, { store, actions })));
                 });
                 ctx.inject?.(['slots', 'sidebarRightTabs', 'sidebarRight', 'layout'], scoped => {
                     const sidebar = scoped.sidebarRight;

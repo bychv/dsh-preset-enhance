@@ -216,21 +216,29 @@ test('client hides conversation width handles locally while keeping sidebar resi
     const Button = Symbol('native Button');
     const SettingsForm = Symbol('native SettingsForm');
     const SettingsValueField = Symbol('native SettingsValueField');
+    const Switch = Symbol('native Switch');
     const requestConfigForm = {};
+    const edits = [];
     class SettingsFormModel {
       constructor(form, fields) {
         assert.equal(form, requestConfigForm);
         assert.equal(fields[0].field, 'requestUserAgent');
         assert.deepEqual(fields[0].parse(''), { kind: 'set', value: '' });
         assert.equal(fields[0].parse('无效'), undefined);
+        assert.equal(fields[1].field, 'chatFillMissingReasoning');
+        assert.equal(fields[1].format(undefined), 'true');
+        assert.equal(fields[1].format(false), 'false');
+        assert.deepEqual(fields[1].parse('false'), { kind: 'set', value: false });
+        assert.deepEqual(fields[1].parse('true'), { kind: 'set', value: true });
+        assert.equal(fields[1].parse('invalid'), undefined);
       }
       shell() { return { available: true, writable: true, saving: false }; }
-      field() { return { text: '', invalid: false, overridden: false }; }
+      field(name) { return { text: name === 'chatFillMissingReasoning' ? 'true' : '', invalid: false, overridden: false }; }
       bind(read) { return { getSnapshot: read }; }
-      actions() { return {}; }
+      actions() { return { edit: (...args) => edits.push(args) }; }
     }
     const plugin = definition.factory(name => {
-      if (name === '@deepseek-ai/dsh-client-ui-primitives') return { Button, SettingsForm, SettingsValueField, SettingsFormModel };
+      if (name === '@deepseek-ai/dsh-client-ui-primitives') return { Button, Switch, SettingsForm, SettingsValueField, SettingsFormModel };
       assert.equal(name, 'react');
       return {
         createElement: (type, props, ...children) => ({ type, props, children }),
@@ -282,6 +290,11 @@ test('client hides conversation width handles locally while keeping sidebar resi
     const requestForm = requestSettings.type(requestSettings.props);
     assert.equal(requestForm.type, SettingsForm);
     assert.equal(requestForm.children[0].type, SettingsValueField);
+    const reasoningSwitch = requestForm.children[1].children[1];
+    assert.equal(reasoningSwitch.type, Switch);
+    assert.equal(reasoningSwitch.props.checked, true);
+    reasoningSwitch.props.onChange(false);
+    assert.deepEqual(edits, [['chatFillMissingReasoning', 'false']]);
     const rightEntry = registered.find(entry => entry.options.name === 'sidebar.right.pane.tab');
     const picker = rightEntry.component({ sessionId: 'conversation-session' });
     picker.props.openWorkbench();

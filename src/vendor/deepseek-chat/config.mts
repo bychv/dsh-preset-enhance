@@ -31,6 +31,7 @@ export interface ChatConnectionConfig {
   baseURL: string;
   models: readonly ChatModelConfig[];
   thinking?: 'enabled' | 'disabled';
+  fillMissingReasoning: boolean;
   reasoningEffort?: 'off' | 'low' | 'high' | 'max';
   maxTokens: number;
   streamIdleTimeoutMs: number;
@@ -78,6 +79,7 @@ export const DEFAULT_CHAT_CONNECTION: ChatConnectionConfig = {
     { id: 'deepseek-v4-pro', name: 'DeepSeek-V4-Pro', description: 'Stronger agentic coding, knowledge, and difficult reasoning; suited to complex or quality-critical tasks at higher cost.', contextWindow: 1000000, maxTokens: 65536, inputModalities: ['text'] },
   ],
   thinking: 'enabled',
+  fillMissingReasoning: true,
   reasoningEffort: 'high',
   maxTokens: 65536,
   streamIdleTimeoutMs: 300000,
