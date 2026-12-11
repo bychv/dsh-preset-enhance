@@ -29,7 +29,7 @@
 | 文档 | 范围 |
 | --- | --- |
 | [DSH 0.2.3 兼容记录](compatibility/DSH_0.2.3_COMPATIBILITY.md) | 双包兼容范围、增量系统提示词与沙盒请求验证 |
-| [2026-12-11 缺失思考历史验证](testing/2026-12-11-MISSING_REASONING.md) | Chat 补全开关、预填充和普通工具调用、会话重启回放 |
+| [2026-12-11 工具历史缺失思考审计](testing/2026-12-11-MISSING_REASONING.md) | 原版历史来源、官方接口与跨协议 400、Chat 补全及会话重启回放 |
 | [0.3.7 RC 发版前自检](testing/2026-11-04-RC_PREFLIGHT.md) | 新增附件、alpha.3 宿主、双包发布清单与验证边界 |
 | [2026-10-28 系统模板验证](testing/2026-10-28-SYSTEM_TEMPLATE_SECTIONS.md) | 分段覆盖、整篇兼容、实际宿主组装复用、工具续轮及模块缺失时的配置加载 |
 | [2026-10-28 实验工具验证](testing/2026-10-28-SPRESET_TOOLS.md) | 官方注册与执行、调用消费、失败恢复及非流式预填充 DSML |
