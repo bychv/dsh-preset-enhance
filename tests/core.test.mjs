@@ -219,6 +219,8 @@ test('client hides conversation width handles locally while keeping sidebar resi
     const Switch = Symbol('native Switch');
     const requestConfigForm = {};
     const edits = [];
+    const resets = [];
+    let overridden = false;
     class SettingsFormModel {
       constructor(form, fields) {
         assert.equal(form, requestConfigForm);
@@ -233,9 +235,9 @@ test('client hides conversation width handles locally while keeping sidebar resi
         assert.equal(fields[1].parse('invalid'), undefined);
       }
       shell() { return { available: true, writable: true, saving: false }; }
-      field(name) { return { text: name === 'chatFillMissingReasoning' ? 'true' : '', invalid: false, overridden: false }; }
+      field(name) { return { text: name === 'chatFillMissingReasoning' ? 'true' : '', invalid: false, overridden: name === 'chatFillMissingReasoning' ? overridden : false }; }
       bind(read) { return { getSnapshot: read }; }
-      actions() { return { edit: (...args) => edits.push(args) }; }
+      actions() { return { edit: (...args) => edits.push(args), resetField: (...args) => resets.push(args) }; }
     }
     const plugin = definition.factory(name => {
       if (name === '@deepseek-ai/dsh-client-ui-primitives') return { Button, Switch, SettingsForm, SettingsValueField, SettingsFormModel };
@@ -290,11 +292,19 @@ test('client hides conversation width handles locally while keeping sidebar resi
     const requestForm = requestSettings.type(requestSettings.props);
     assert.equal(requestForm.type, SettingsForm);
     assert.equal(requestForm.children[0].type, SettingsValueField);
+    assert.equal(requestForm.children[1].children[0].children[1], null);
     const reasoningSwitch = requestForm.children[1].children[1];
     assert.equal(reasoningSwitch.type, Switch);
     assert.equal(reasoningSwitch.props.checked, true);
     reasoningSwitch.props.onChange(false);
     assert.deepEqual(edits, [['chatFillMissingReasoning', 'false']]);
+    overridden = true;
+    const overriddenForm = requestSettings.type(requestSettings.props);
+    const resetButton = overriddenForm.children[1].children[0].children[1];
+    assert.equal(resetButton.type, Button);
+    assert.equal(resetButton.children[0], '恢复继承值');
+    resetButton.props.onClick();
+    assert.deepEqual(resets, [['chatFillMissingReasoning']]);
     const rightEntry = registered.find(entry => entry.options.name === 'sidebar.right.pane.tab');
     const picker = rightEntry.component({ sessionId: 'conversation-session' });
     picker.props.openWorkbench();

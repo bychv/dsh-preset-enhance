@@ -14,21 +14,81 @@ const deferred = () => {
 };
 
 test('plugin-converted tool replies carry empty reasoning before persistence without rewriting native Messages', async () => {
+  const originalFetch = globalThis.fetch;
   for (const scenario of [
-    { provider: 'third-party', protocol: 'chat-completions', prefix: true, expected: true },
-    { provider: 'third-party', protocol: 'chat-completions', prefix: true, extractionOnly: true, expected: true },
-    { provider: 'deepseek-official', protocol: 'chat-completions', prefix: false, expected: true },
-    { provider: 'deepseek-official', protocol: 'messages', prefix: false, expected: false },
+    {
+      name: 'third-party Chat with DSML tools',
+      provider: 'third-party',
+      protocol: 'chat-completions',
+      url: 'https://relay.invalid/v1/chat/completions',
+      prefix: true,
+      expected: true,
+    },
+    {
+      name: 'third-party Chat with output extraction only',
+      provider: 'third-party',
+      protocol: 'chat-completions',
+      url: 'https://relay.invalid/v1/chat/completions',
+      prefix: true,
+      extractionOnly: true,
+      expected: true,
+    },
+    {
+      name: 'native deepseek-official Messages with default chat-completions fallback',
+      provider: 'deepseek-official',
+      protocol: 'chat-completions',
+      url: 'https://api.deepseek.com/anthropic/v1/messages',
+      prefix: false,
+      reroute: false,
+      expected: false,
+    },
+    {
+      name: 'rerouted deepseek-official Messages -> Chat',
+      provider: 'deepseek-official',
+      protocol: 'chat-completions',
+      url: 'https://api.deepseek.com/anthropic/v1/messages',
+      prefix: false,
+      reroute: true,
+      expected: true,
+      expectedFetchUrl: 'https://api.deepseek.com/chat/completions',
+    },
+    {
+      name: 'deepseek-account or third-party Messages with beta prefix armed',
+      provider: 'deepseek-account',
+      protocol: 'chat-completions',
+      url: 'https://api.deepseek.com/anthropic/v1/messages',
+      prefix: true,
+      reroute: false,
+      expected: false,
+    },
+    {
+      name: 'deepseek-official explicitly in messages mode',
+      provider: 'deepseek-official',
+      protocol: 'messages',
+      url: 'https://api.deepseek.com/anthropic/v1/messages',
+      prefix: false,
+      reroute: false,
+      expected: false,
+    },
   ]) {
     const dir = await mkdtemp(join(tmpdir(), 'preset-durable-tools-'));
     const file = join(dir, 'state.json');
     const disposers = [];
     let intercept;
+    let fetchedUrl;
     const tool = { type: 'tool-call', id: 'converted', name: 'noop', arguments: '{}' };
     const source = [
       { type: 'block-end', index: 4, block: tool },
       { type: 'finish', reason: { kind: 'tool-calls' }, replayState: { response: {}, blocks: [{}] } },
     ];
+    globalThis.fetch = async (input) => {
+      fetchedUrl = input instanceof Request ? input.url : String(input);
+      return new Response(JSON.stringify({
+        id: 'chatcmpl-fixture',
+        model: 'fixture',
+        choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    };
     try {
       await new PresetStore(file).transaction(state => {
         state.protocolMode = scenario.protocol;
@@ -45,23 +105,120 @@ test('plugin-converted tool replies carry empty reasoning before persistence wit
         effect(setup) { const dispose = setup(); if (typeof dispose === 'function') disposers.push(dispose); },
         on(event, handler) { if (event === 'llm/stream') intercept = handler; },
         sessions: { get() { return { id: 's', header: { agentPreset: 'standard' } }; } },
-        llm: { async *stream() { yield* source; } },
+        llm: {
+          async *stream() {
+            await fetch(scenario.url, {
+              method: 'POST',
+              headers: { 'x-deepseek-harness-session-id': 's', 'content-type': 'application/json' },
+              body: JSON.stringify({
+                model: 'fixture',
+                thinking: { type: 'enabled' },
+                messages: [
+                  { role: 'user', content: scenario.url.includes('messages') ? [{ type: 'text', text: 'Hello' }] : 'Hello' },
+                  ...scenario.prefix ? [{ role: 'assistant', content: 'Continue:' }] : [],
+                ],
+                tools: scenario.url.includes('messages')
+                  ? [{ name: 'noop', input_schema: { type: 'object', properties: {} } }]
+                  : [{ type: 'function', function: { name: 'noop', parameters: { type: 'object', properties: {} } } }],
+              }),
+            });
+            yield* source;
+          },
+        },
         webServer: { register() { return () => {}; } },
       };
-      await apply(ctx, { dataFile: file, agentPresetRoot: join(dir, 'modes') });
+      await apply(ctx, { dataFile: file, agentPresetRoot: join(dir, 'modes'), reroute: scenario.reroute === true });
       const output = [];
       for await (const chunk of intercept({ provider: scenario.provider, model: 'fixture', sessionId: 's',
         messages: [{ role: 'user', content: [{ type: 'text', text: 'Hello' }] }],
         tools: [{ name: 'noop', description: 'No side effects', parameters: { type: 'object', properties: {} } }],
       }, async function* () {})) output.push(chunk);
+      if (scenario.expectedFetchUrl) assert.equal(fetchedUrl, scenario.expectedFetchUrl, scenario.name);
       const blocks = output.filter(chunk => chunk.type === 'block-end').map(chunk => chunk.block);
-      assert.deepEqual(blocks[0], tool);
-      assert.equal(blocks.some(block => block.type === 'reasoning' && block.text === ''), scenario.expected);
-      assert.equal(Object.hasOwn(output.at(-1), 'replayState'), !scenario.expected);
+      assert.deepEqual(blocks[0], tool, scenario.name);
+      assert.equal(blocks.some(block => block.type === 'reasoning' && block.text === ''), scenario.expected, scenario.name);
+      assert.equal(Object.hasOwn(output.at(-1), 'replayState'), !scenario.expected, scenario.name);
     } finally {
       for (const dispose of disposers.reverse()) await dispose();
+      globalThis.fetch = originalFetch;
       await rm(dir, { recursive: true, force: true });
     }
+  }
+});
+
+test('null chatFillMissingReasoning config safely defaults to filling missing reasoning', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'preset-null-fill-reasoning-'));
+  const file = join(dir, 'state.json');
+  const disposers = [];
+  let chatAdapter;
+  let api;
+  const originalFetch = globalThis.fetch;
+  const originalKey = process.env.DEEPSEEK_API_KEY;
+  process.env.DEEPSEEK_API_KEY = 'fixture-key';
+  const bodies = [];
+  globalThis.fetch = async (_url, init) => {
+    bodies.push(JSON.parse(init.body));
+    return new Response('data: {"id":"r","choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', {
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+    });
+  };
+  try {
+    const ctx = {
+      effect(setup) { const dispose = setup(); if (typeof dispose === 'function') disposers.push(dispose); },
+      on() {},
+      get(service) {
+        if (service === 'agentDefaultModel') {
+          return { currentSelection: () => ({ provider: 'preset-deepseek-chat', model: 'deepseek-flash' }) };
+        }
+        return undefined;
+      },
+      sessions: { get() { return { id: 's', header: { agentPreset: 'standard' } }; } },
+      webServer: {
+        register(definition) {
+          if (definition.path === '/preset-enhance/api') api = definition.handler;
+          return () => {};
+        },
+      },
+      llm: {
+        registerAdapter(_providers, adapter) { chatAdapter = adapter; return () => {}; },
+        async *stream() {},
+      },
+    };
+    await apply(ctx, { dataFile: file, agentPresetRoot: join(dir, 'modes'), chatFillMissingReasoning: null });
+    for await (const _chunk of chatAdapter.stream({
+      provider: 'preset-deepseek-chat',
+      model: 'deepseek-flash',
+      messages: [
+        { role: 'user', content: [{ type: 'text', text: 'Question' }] },
+        { role: 'assistant', content: [{ type: 'text', text: 'Answer without reasoning' }] },
+        { role: 'user', content: [{ type: 'text', text: 'Follow up' }] },
+      ],
+    })) {}
+    assert.equal(bodies[0].messages[1].reasoning_content, '');
+
+    const req = Readable.from([JSON.stringify({
+      action: 'preview',
+      sessionId: 's',
+      preset: { prompts: [
+        { identifier: 'prior', role: 'assistant', content: 'Preset assistant' },
+        { identifier: 'chatHistory', marker: true },
+      ] },
+      input: 'Hi',
+    })]);
+    Object.assign(req, { method: 'POST', url: '/preset-enhance/api?sessionId=s', headers: { host: 'localhost', 'content-type': 'application/json' } });
+    let status;
+    let payload;
+    await api(req, { writeHead: value => { status = value; }, end: value => { payload = JSON.parse(value); } });
+    assert.equal(status, 200, payload?.error);
+    const wire = JSON.parse(payload.raw);
+    assert.equal(wire.messages[0].reasoning_content, '');
+  } finally {
+    if (originalKey === undefined) delete process.env.DEEPSEEK_API_KEY;
+    else process.env.DEEPSEEK_API_KEY = originalKey;
+    for (const dispose of disposers.reverse()) await dispose();
+    globalThis.fetch = originalFetch;
+    await rm(dir, { recursive: true, force: true });
   }
 });
 

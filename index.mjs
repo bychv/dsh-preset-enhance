@@ -24,7 +24,7 @@ import { materializePresetContext } from './lib/preset-context.mjs';
 import { PRESET_CONTEXT_BLOCK, contextFilesOf } from './lib/context-files.mjs';
 import { decodePresetDocument, encodePresetPackage, attachPrefillSettings, applyPackagePrefill, ensurePackageExtractionTemplate } from './lib/preset-package.mjs';
 import { deleteLibraryEntry, presetLocks, restoreDefaultTemplates, saveLibraryEntry, setPresetLock, summarizeSPreset, syncSPresetMirror, } from './lib/s-preset-library.mjs';
-import { DEEPSEEK_OFFICIAL_PROVIDER, installDeepSeekBetaBridge, rewriteDeepSeekPrefixFetch, withDeepSeekSafetyCheck } from './lib/deepseek-beta.mjs';
+import { installDeepSeekBetaBridge, rewriteDeepSeekPrefixFetch, withDeepSeekSafetyCheck } from './lib/deepseek-beta.mjs';
 import { retainToolCallReasoning } from './lib/tool-history.mjs';
 import { withRequestOptions } from './lib/request-options.mjs';
 import { createProtocolObserver } from './lib/protocol.mjs';
@@ -193,11 +193,14 @@ export async function apply(ctx, config = {}) {
    * capture endpoint during verification; leaving it unset keeps the public API.
    */
     const chatModels = createChatModelCatalog(ctx, config);
+    const chatFillMissingReasoning = () => {
+        const setting = config.chatFillMissingReasoning;
+        return (typeof setting === 'boolean' ? setting : setting?.get?.()) !== false;
+    };
     const chatConnection = () => {
         const baseURL = process.env.DEEPSEEK_BASE_URL?.trim();
-        const fillMissingReasoning = config.chatFillMissingReasoning;
         return resolveChatConnection({ ...(baseURL ? { baseURL } : {}), models: chatModels.models(),
-            fillMissingReasoning: (typeof fillMissingReasoning === 'object' ? fillMissingReasoning.get() : fillMissingReasoning) !== false });
+            fillMissingReasoning: chatFillMissingReasoning() });
     };
     // The upload cache is owner-private and lives next to the plugin's own state file; the
     // index is keyed by a hash of the endpoint and key, so no credential reaches disk.
@@ -350,9 +353,10 @@ export async function apply(ctx, config = {}) {
         ctx.effect(() => register(presetCommand(store)), 'preset-enhance: /preset');
     }
     async function* injectStream(options, next, onDispatch) {
-        const dispatch = (source) => withRequestOptions(config.requestUserAgent, deepseekSafetyCheck, source, {
+        const dispatch = (source, onConverted) => withRequestOptions(config.requestUserAgent, deepseekSafetyCheck, source, {
             stripHarnessHeaders,
             ...(typeof options.sessionId === 'string' && options.sessionId ? { sessionId: options.sessionId } : {}),
+            ...(onConverted ? { onConverted } : {}),
         });
         // A degraded startup never injects a partial preset: requests pass through untouched.
         if (startupError) {
@@ -587,6 +591,7 @@ export async function apply(ctx, config = {}) {
             mode: connectionProtocolFor(requestState, connectionInfo),
             ...requestSettings,
             target: prefixTarget,
+            fillMissingReasoning: chatFillMissingReasoning(),
             toolCalls: requestState.prefixToolCalls === true,
             removeNonOfficialTools: requestState.prefixNonOfficialRemoveTools !== false,
             extractOutput: requestState.prefixOutputExtraction === true,
@@ -594,15 +599,13 @@ export async function apply(ctx, config = {}) {
         routed.add(request);
         try {
             onDispatch();
-            const source = dispatch(() => ctx.llm.stream(request));
+            let convertedByBridge = false;
+            const source = dispatch(() => ctx.llm.stream(request), converted => { convertedByBridge = converted; });
             const content = consumeSPresetStream(source, spreset, {
                 provider: { source: request.provider, model: request.model },
                 stream: requestSettings?.stream !== false,
             }, options.signal);
-            const convertedTools = compiled !== null && connectionProtocolFor(requestState, connectionInfo) === 'chat-completions' &&
-                (request.provider === DEEPSEEK_OFFICIAL_PROVIDER || (betaPrefix &&
-                    (requestState.prefixToolCalls === true || requestState.prefixOutputExtraction === true)));
-            const output = convertedTools ? retainToolCallReasoning(content) : content;
+            const output = compiled !== null ? retainToolCallReasoning(content, () => convertedByBridge) : content;
             yield* traceRequest(snapshots, sessionId, request, output, compiled ? {
                 warnings: [...compiled.warnings, ...(context?.warnings ?? [])],
                 promptRegex: compiled.promptRegex,
@@ -951,7 +954,7 @@ export async function apply(ctx, config = {}) {
                             const prefillActive = result.assistantPrefix.active === true || current.forcePrefill === true;
                             const content = (current.deepseekBetaPrefix === true || current.forcePrefill === true) && prefillActive
                                 ? messageText(result.messages.at(-1)) : '';
-                            const registry = new Map([[sessionId, new Map([[content, { count: 1, ...requestSettings, mode: 'chat-completions', target: body.preset.dsh_prefill_target === 'content' ? 'content' : 'reasoning', toolCalls: current.prefixToolCalls === true,
+                            const registry = new Map([[sessionId, new Map([[content, { count: 1, ...requestSettings, mode: 'chat-completions', target: body.preset.dsh_prefill_target === 'content' ? 'content' : 'reasoning', fillMissingReasoning: config.fillMissingReasoning, toolCalls: current.prefixToolCalls === true,
                                                 removeNonOfficialTools: current.prefixNonOfficialRemoveTools !== false, extractOutput: current.prefixOutputExtraction === true }]])]]);
                             const rewritten = rewriteDeepSeekPrefixFetch(config.baseURL + '/chat/completions', {
                                 method: 'POST', headers: { 'x-deepseek-harness-session-id': sessionId }, body: JSON.stringify(wire),

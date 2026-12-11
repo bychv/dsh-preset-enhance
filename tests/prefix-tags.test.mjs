@@ -60,3 +60,42 @@ test('prefill history preserves supplied reasoning when answer text starts with 
   assert.deepEqual(JSON.parse(out.init.body).messages[0], original);
   assert.deepEqual(messages, snapshot);
 });
+
+test('prefill history protects explicit empty reasoning on tool replies and honors fillMissingReasoning false', () => {
+  const toolHistory = {
+    role: 'assistant',
+    content: '<think>Quoted</think>Answer',
+    reasoning_content: '',
+    tool_calls: [{ id: 'call-1', type: 'function', function: { name: 'fixture', arguments: '{}' } }],
+  };
+  const missingAssistant = { role: 'assistant', content: 'Prior plain answer' };
+  const messages = [
+    toolHistory,
+    { role: 'tool', tool_call_id: 'call-1', content: 'Result' },
+    missingAssistant,
+    { role: 'user', content: 'Next' },
+    { role: 'assistant', content: 'Fictional prefix' },
+  ];
+  const offRegistry = new Map([['s', new Map([['Fictional prefix', {
+    count: 1, mode: 'chat-completions', target: 'content', fillMissingReasoning: false,
+  }]])]]);
+  const offOut = rewriteDeepSeekPrefixFetch('https://api.deepseek.com/chat/completions', {
+    method: 'POST', headers: { 'x-deepseek-harness-session-id': 's' },
+    body: JSON.stringify({ model: 'deepseek-flash', thinking: { type: 'enabled' }, messages, stream: true }),
+  }, [offRegistry]);
+  const offWire = JSON.parse(offOut.init.body).messages;
+  assert.deepEqual(offWire[0], toolHistory);
+  assert.equal(Object.hasOwn(offWire[2], 'reasoning_content'), false);
+  assert.deepEqual(offWire.at(-1), { role: 'assistant', content: 'Fictional prefix', reasoning_content: '', prefix: true });
+
+  const onRegistry = new Map([['s', new Map([['Fictional prefix', {
+    count: 1, mode: 'chat-completions', target: 'content', fillMissingReasoning: true,
+  }]])]]);
+  const onOut = rewriteDeepSeekPrefixFetch('https://api.deepseek.com/chat/completions', {
+    method: 'POST', headers: { 'x-deepseek-harness-session-id': 's' },
+    body: JSON.stringify({ model: 'deepseek-flash', thinking: { type: 'enabled' }, messages, stream: true }),
+  }, [onRegistry]);
+  const onWire = JSON.parse(onOut.init.body).messages;
+  assert.deepEqual(onWire[0], toolHistory);
+  assert.equal(onWire[2].reasoning_content, '');
+});

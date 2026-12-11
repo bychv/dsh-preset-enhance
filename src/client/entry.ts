@@ -737,7 +737,14 @@ type PickerEditDraft = {
         onReset: () => actions.resetField(userAgentField),
       }), React.createElement('div', {
         style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' },
-      }, React.createElement('span', null, 'Chat 自动补全缺失思考块'), React.createElement(Switch, {
+      }, React.createElement('span', {
+        style: { display: 'inline-flex', alignItems: 'center', gap: '8px' },
+      }, 'Chat 自动补全缺失思考块', state.missingReasoning.overridden
+        ? React.createElement(Button, {
+            variant: 'ghost', size: 'sm', disabled: !state.writable || state.saving,
+            onClick: () => actions.resetField(missingReasoningField),
+          }, '恢复继承值')
+        : null), React.createElement(Switch, {
         checked: state.missingReasoning.text !== 'false',
         label: 'Chat 自动补全缺失思考块',
         disabled: !state.writable || state.saving,

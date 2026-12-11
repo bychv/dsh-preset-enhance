@@ -9,11 +9,13 @@ type RequestScope = {
   safetyCheck: DeepSeekSafetyCheckLevel;
   stripHarnessHeaders: boolean;
   sessionId: string | undefined;
+  onConverted?: ((converted: boolean) => void) | undefined;
   active: boolean;
 };
 export interface ExtraRequestOptions {
   stripHarnessHeaders?: boolean;
   sessionId?: string;
+  onConverted?: (converted: boolean) => void;
 }
 const key = Symbol.for('dsh-preset-enhance.request-options');
 const globals = globalThis as unknown as Record<symbol, AsyncLocalStorage<RequestScope> | undefined>;
@@ -40,6 +42,7 @@ export async function* withRequestOptions(
     safetyCheck,
     stripHarnessHeaders: extra.stripHarnessHeaders === true,
     sessionId: extra.sessionId,
+    onConverted: extra.onConverted,
     active: true,
   };
   const iterator = context.run(scope, () => source()[Symbol.asyncIterator]());
@@ -63,6 +66,11 @@ export function activeSafetyCheck(): DeepSeekSafetyCheckLevel | undefined {
 export function activeSessionId(): string | undefined {
   const scope = context.getStore();
   return scope?.active ? scope.sessionId : undefined;
+}
+
+export function reportConvertedResponse(converted: boolean): void {
+  const scope = context.getStore();
+  if (scope?.active) scope.onConverted?.(converted);
 }
 
 function shouldStripDeepSeekHeader(name: string): boolean {

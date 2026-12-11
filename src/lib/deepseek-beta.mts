@@ -4,7 +4,7 @@ import { emulateToolCallRequest, transformToolCallResponse } from './toolcall-pr
 import type { JsonObject, ResponseTransformMetadata } from './toolcall-prefill.mjs';
 import { classifyProtocolPath, detectProtocol, observeProtocolRequest, protocolCapability } from './protocol.mjs';
 import { captureOutgoingRequest } from './request-preview.mjs';
-import { activeSafetyCheck, activeSessionId, withUserAgentHeader } from './request-options.mjs';
+import { activeSafetyCheck, activeSessionId, reportConvertedResponse, withUserAgentHeader } from './request-options.mjs';
 import type { LlmProtocol, ProtocolObservation, ProtocolObserver } from './protocol.mjs';
 import { messagesRequestHeadersToChat, messagesRequestToChat, translateChatResponse } from './messages-translate.mjs';
 import type { PluginContext } from '../host-types.mjs';
@@ -28,6 +28,7 @@ export type BridgeProtocolMode = 'chat-completions' | 'messages';
 interface ActivationEntry {
   count: number;
   target?: 'reasoning' | 'content';
+  fillMissingReasoning: boolean;
   maxTokens?: number;
   stream?: boolean;
   toolCalls: boolean;
@@ -127,6 +128,10 @@ function entryExtractsOutput(entry: BridgeRegistryEntry): boolean {
   return typeof entry === 'object' && entry !== null && entry.extractOutput === true;
 }
 
+function entryFillsMissingReasoning(entry: BridgeRegistryEntry): boolean {
+  return typeof entry !== 'object' || entry === null || entry.fillMissingReasoning !== false;
+}
+
 /** Split a leading SillyTavern think/thinking block into DeepSeek wire fields. */
 export function splitReasoningPrefix(content: string): { tagged: boolean; content: string; reasoningContent: string } {
   const open = /^\s*<\s*(think|thinking)\s*>[ \t]*(?:\r?\n)?/iu.exec(content);
@@ -141,11 +146,15 @@ export function splitReasoningPrefix(content: string): { tagged: boolean; conten
   };
 }
 
-function thinkingMessages(messages: any[], enabled: boolean): any[] {
+function thinkingMessages(messages: any[], enabled: boolean, fillMissingReasoning = true): any[] {
   if (!enabled) return [...messages];
   return messages.map((message: any) => {
     if (message?.role !== 'assistant') return message;
-    if (typeof message.reasoning_content === 'string' && message.reasoning_content.length > 0) return message;
+    if (typeof message.reasoning_content === 'string' && (
+      message.reasoning_content.length > 0 ||
+      (Array.isArray(message.tool_calls) && message.tool_calls.length > 0) ||
+      !fillMissingReasoning
+    )) return message;
     if (typeof message.content === 'string') {
       const split = splitReasoningPrefix(message.content);
       if (split.tagged) return { ...message, content: split.content, reasoning_content: split.reasoningContent };
@@ -157,7 +166,7 @@ function thinkingMessages(messages: any[], enabled: boolean): any[] {
     for (const field of ['reasoning', 'reasoning_text']) {
       if (typeof message[field] === 'string') return { ...message, reasoning_content: message[field] };
     }
-    return { ...message, reasoning_content: '' };
+    return fillMissingReasoning ? { ...message, reasoning_content: '' } : message;
   });
 }
 
@@ -282,7 +291,7 @@ function rewritePrefixFetch(
   const entry = activeEntry(registries, sessionId, last.content);
   if (!entry) return untouched;
   const thinkingEnabled = body.thinking?.type !== 'disabled';
-  const messages = thinkingMessages(body.messages, thinkingEnabled);
+  const messages = thinkingMessages(body.messages, thinkingEnabled, entryFillsMissingReasoning(entry));
   messages[messages.length - 1] = targetPrefix(last, messages.at(-1), entry, thinkingEnabled);
   const prefixedBody: JsonObject = { ...body, messages };
   const emulation = entryHandlesToolCalls(entry) && Array.isArray(prefixedBody.tools) &&
@@ -538,6 +547,9 @@ function createWrapper(host: BridgeHost): FetchLike {
       reroute: host.reroute,
       ...(scopedSessionId ? { sessionId: scopedSessionId } : {}),
     });
+    if (rewritten.protocol === 'chat-completions' || rewritten.protocol === 'messages') {
+      reportConvertedResponse(Boolean(rewritten.responseTransform) || rewritten.translateResponseTo === 'messages');
+    }
     if (rewritten.skipped) {
       for (const { observer, observation } of seen) {
         observer.record({ ...observation, skipped: true, skippedReason: rewritten.skipped.reason });
@@ -628,6 +640,7 @@ export interface DeepSeekBridgeActivation {
 
 export interface DeepSeekBetaActivationOptions {
   target?: 'reasoning' | 'content';
+  fillMissingReasoning?: boolean;
   maxTokens?: number;
   stream?: boolean;
   toolCalls?: boolean;
@@ -733,6 +746,7 @@ export function installDeepSeekBetaBridge(
     else if (entry && typeof entry === 'object') texts.set(content, {
       ...entry,
       count: count - 1,
+      fillMissingReasoning: entry.fillMissingReasoning !== false,
       toolCalls: entry.toolCalls === true,
       removeNonOfficialTools: entry.removeNonOfficialTools !== false,
       extractOutput: entry.extractOutput === true,
@@ -757,6 +771,7 @@ export function installDeepSeekBetaBridge(
         ...(activationOptions.maxTokens === undefined ? {} : { maxTokens: activationOptions.maxTokens }),
         ...(activationOptions.stream === undefined ? {} : { stream: activationOptions.stream }),
         ...(activationOptions.target ? { target: activationOptions.target } : {}),
+        fillMissingReasoning: activationOptions.fillMissingReasoning !== false,
         toolCalls: activationOptions.toolCalls === true,
         removeNonOfficialTools: activationOptions.removeNonOfficialTools !== false,
         extractOutput: activationOptions.extractOutput === true,

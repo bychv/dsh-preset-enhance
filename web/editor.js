@@ -573,7 +573,12 @@ function renderOriginPreset(kind) {
   const hasDesired = desired === 'inherit' || desired === 'disabled' ||
     (typeof desired === 'string' && desired.startsWith('preset:') &&
       (state.presets ?? []).some(record => `preset:${record.id}` === desired));
-  select.value = hasDesired ? desired : 'inherit';
+  if (draftState.dirty && !hasDesired) {
+    draftState.dirty = false;
+    draftState.draft = null;
+    syncSaveIndicators();
+  }
+  select.value = hasDesired ? desired : savedOriginPresetValue(cfg);
 }
 function renderOriginPresets() {
   for (const kind of Object.keys(originPresetConfigs)) renderOriginPreset(kind);
