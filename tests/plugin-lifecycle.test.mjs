@@ -13,6 +13,58 @@ const deferred = () => {
   return { promise, resolve };
 };
 
+test('plugin-converted tool replies carry empty reasoning before persistence without rewriting native Messages', async () => {
+  for (const scenario of [
+    { provider: 'third-party', protocol: 'chat-completions', prefix: true, expected: true },
+    { provider: 'third-party', protocol: 'chat-completions', prefix: true, extractionOnly: true, expected: true },
+    { provider: 'deepseek-official', protocol: 'chat-completions', prefix: false, expected: true },
+    { provider: 'deepseek-official', protocol: 'messages', prefix: false, expected: false },
+  ]) {
+    const dir = await mkdtemp(join(tmpdir(), 'preset-durable-tools-'));
+    const file = join(dir, 'state.json');
+    const disposers = [];
+    let intercept;
+    const tool = { type: 'tool-call', id: 'converted', name: 'noop', arguments: '{}' };
+    const source = [
+      { type: 'block-end', index: 4, block: tool },
+      { type: 'finish', reason: { kind: 'tool-calls' }, replayState: { response: {}, blocks: [{}] } },
+    ];
+    try {
+      await new PresetStore(file).transaction(state => {
+        state.protocolMode = scenario.protocol;
+        state.deepseekBetaPrefix = true;
+        state.prefixToolCalls = !scenario.extractionOnly;
+        state.prefixOutputExtraction = scenario.extractionOnly === true;
+        state.presets.push({ id: 'p', name: 'Fictional fixture', preset: { prompts: [
+          { identifier: 'chatHistory', marker: true },
+          ...scenario.prefix ? [{ identifier: 'prefix', role: 'assistant', content: 'Continue:' }] : [],
+        ] } });
+        state.bindings.s = { enabled: true, presetId: 'p', values: {}, markers: {} };
+      });
+      const ctx = {
+        effect(setup) { const dispose = setup(); if (typeof dispose === 'function') disposers.push(dispose); },
+        on(event, handler) { if (event === 'llm/stream') intercept = handler; },
+        sessions: { get() { return { id: 's', header: { agentPreset: 'standard' } }; } },
+        llm: { async *stream() { yield* source; } },
+        webServer: { register() { return () => {}; } },
+      };
+      await apply(ctx, { dataFile: file, agentPresetRoot: join(dir, 'modes') });
+      const output = [];
+      for await (const chunk of intercept({ provider: scenario.provider, model: 'fixture', sessionId: 's',
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'Hello' }] }],
+        tools: [{ name: 'noop', description: 'No side effects', parameters: { type: 'object', properties: {} } }],
+      }, async function* () {})) output.push(chunk);
+      const blocks = output.filter(chunk => chunk.type === 'block-end').map(chunk => chunk.block);
+      assert.deepEqual(blocks[0], tool);
+      assert.equal(blocks.some(block => block.type === 'reasoning' && block.text === ''), scenario.expected);
+      assert.equal(Object.hasOwn(output.at(-1), 'replayState'), !scenario.expected);
+    } finally {
+      for (const dispose of disposers.reverse()) await dispose();
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+});
+
 test('concurrent host disposal waits for an active stream and preserves its beta bridge', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'preset-stream-teardown-'));
   const originalFetch = globalThis.fetch;

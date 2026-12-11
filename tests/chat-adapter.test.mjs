@@ -8,6 +8,7 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { withRequestOptions } from '../lib/request-options.mjs';
+import { retainToolCallReasoning } from '../lib/tool-history.mjs';
 import {
   ATTRIBUTION_PRODUCT, ATTRIBUTION_URL, ATTRIBUTION_VERSION_FALLBACK, DEFAULT_REQUEST_IMAGE_MAX_BYTES, DEEPSEEK_CHAT_BASE_URL,
   DEEPSEEK_CHAT_PROVIDER_ID, DEEPSEEK_CHAT_PROVIDER_NAME, DeepSeekFileStore, DeepSeekUploadIndex, FileResolutionFailure,
@@ -270,6 +271,74 @@ test('SSE increments survive arbitrary chunk boundaries and terminate on [DONE]'
   assert.equal(toolChunks.at(-1).name, 'get_weather');
   assert.equal(toolChunks.map(chunk => chunk.argumentsDelta).join(''), '{"city":"Shanghai"}');
   assert.equal(toolChunks[0].id, 'call-7');
+});
+
+test('tool replies retain empty reasoning in durable content even with request completion disabled', async () => {
+  const tool = { index: 0, id: 'durable-tool', function: { name: 'noop', arguments: '{}' } };
+  const { adapter } = makeAdapter(sseResponse([
+    { choices: [{ index: 0, delta: { tool_calls: [tool] }, finish_reason: 'tool_calls' }] }, '[DONE]',
+  ]), { fillMissingReasoning: false });
+  const chunks = await collect(adapter.stream({ ...baseOptions(), reasoningEffort: 'off' }));
+  const content = JSON.parse(JSON.stringify(chunks.filter(chunk => chunk.type === 'block-end').map(chunk => chunk.block)));
+  assert.deepEqual(content, [
+    { type: 'tool-call', id: 'durable-tool', name: 'noop', arguments: '{}' },
+    { type: 'reasoning', text: '' },
+  ]);
+  assert.equal(new Set(chunks.filter(chunk => chunk.type === 'block-start').map(chunk => chunk.index)).size, 2);
+  const request = serializeRequest({ ...baseOptions(), messages: [
+    { role: 'assistant', content },
+    { role: 'tool', toolCallId: 'durable-tool', content: [{ type: 'text', text: 'OK' }] },
+  ] }, { fillMissingReasoning: false });
+  assert.equal(request.messages[0].reasoning_content, '');
+  assert.equal(request.messages[1].tool_call_id, 'durable-tool');
+});
+
+test('durable reasoning completion is streaming, idempotent and invalidates only changed replay metadata', async () => {
+  const tool = { type: 'tool-call', id: 'one', name: 'noop', arguments: '{}' };
+  const second = { ...tool, id: 'two' };
+  const replayState = { response: { kind: 'fixture' }, blocks: [{ type: 'text' }, { type: 'tool-call' }, { type: 'tool-call' }] };
+  let finalized = false;
+  async function* source() {
+    yield { type: 'text-delta', index: 4, text: 'Streaming text' };
+    yield { type: 'block-end', index: 12, block: tool };
+    yield { type: 'block-end', index: 18, block: second };
+    finalized = true;
+    yield { type: 'finish', reason: { kind: 'tool-calls' }, replayState };
+  }
+  const output = retainToolCallReasoning(retainToolCallReasoning(source()));
+  assert.deepEqual((await output.next()).value, { type: 'text-delta', index: 4, text: 'Streaming text' });
+  assert.equal(finalized, false);
+  const rest = await collect(output);
+  assert.deepEqual(rest.filter(chunk => chunk.type === 'block-end').map(chunk => chunk.block), [tool, second, { type: 'reasoning', text: '' }]);
+  assert.equal(rest.find(chunk => chunk.type === 'block-start').index, 19);
+  assert.equal(Object.hasOwn(rest.at(-1), 'replayState'), false);
+  assert.equal(replayState.blocks.length, 3);
+});
+
+test('late real reasoning and explicit empty reasoning keep their blocks and replay metadata', async () => {
+  for (const text of ['', 'Real reasoning arriving after the tool']) {
+    const chunks = [
+      { type: 'block-end', index: 0, block: { type: 'tool-call', id: 'one', name: 'noop', arguments: '{}' } },
+      { type: 'block-end', index: 3, block: { type: 'reasoning', text } },
+      { type: 'finish', reason: { kind: 'tool-calls' }, replayState: { response: {}, blocks: [] } },
+    ];
+    assert.deepEqual(await collect(retainToolCallReasoning((async function* () { yield* chunks; })())), chunks);
+  }
+});
+
+test('failed, truncated and text-only streams do not gain durable reasoning blocks', async () => {
+  const tool = { type: 'block-end', index: 0, block: { type: 'tool-call', id: 'one', name: 'noop', arguments: '{}' } };
+  for (const kind of ['error', 'aborted', 'max-tokens']) {
+    const chunks = [tool, { type: 'finish', reason: { kind } }];
+    assert.deepEqual(await collect(retainToolCallReasoning((async function* () { yield* chunks; })())), chunks);
+  }
+  const text = [{ type: 'block-end', index: 0, block: { type: 'text', text: 'OK' } }, { type: 'finish', reason: { kind: 'stop' } }];
+  assert.deepEqual(await collect(retainToolCallReasoning((async function* () { yield* text; })())), text);
+  const seen = [];
+  await assert.rejects(async () => {
+    for await (const chunk of retainToolCallReasoning((async function* () { yield tool; throw Error('Interrupted'); })())) seen.push(chunk);
+  }, /Interrupted/);
+  assert.deepEqual(seen, [tool]);
 });
 
 test('a truncated SSE stream fails instead of completing silently', async () => {

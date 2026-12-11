@@ -6,6 +6,7 @@
 import { LlmError, httpErrorCode } from './errors.mjs';
 import { preservePartialChatResponse } from '../../lib/chat-refusal.mjs';
 import { activeSafetyCheck } from '../../lib/request-options.mjs';
+import { retainToolCallReasoning } from '../../lib/tool-history.mjs';
 import { attributionHeaders as defaultAttributionHeaders, catalogModelInfo, modelInfo } from './config.mjs';
 import { parseSse } from './sse.mjs';
 import { translate } from './translate.mjs';
@@ -123,7 +124,7 @@ export class DeepSeekChatAdapter {
         const idle = { timedOut: false };
         let exhausted = false;
         try {
-            const iterator = this.request(options, upstream, connection, apiKey, idle)[Symbol.asyncIterator]();
+            const iterator = retainToolCallReasoning(this.request(options, upstream, connection, apiKey, idle))[Symbol.asyncIterator]();
             for (;;) {
                 const result = await iterator.next();
                 if (result.done === true) {

@@ -29,7 +29,8 @@ import {
   deleteLibraryEntry, presetLocks, restoreDefaultTemplates, saveLibraryEntry, setPresetLock,
   summarizeSPreset, syncSPresetMirror,
 } from './lib/s-preset-library.mjs';
-import { installDeepSeekBetaBridge, rewriteDeepSeekPrefixFetch, withDeepSeekSafetyCheck } from './lib/deepseek-beta.mjs';
+import { DEEPSEEK_OFFICIAL_PROVIDER, installDeepSeekBetaBridge, rewriteDeepSeekPrefixFetch, withDeepSeekSafetyCheck } from './lib/deepseek-beta.mjs';
+import { retainToolCallReasoning } from './lib/tool-history.mjs';
 import { withRequestOptions } from './lib/request-options.mjs';
 import { createProtocolObserver } from './lib/protocol.mjs';
 import { connectionSelection, selectConnection, sessionConnection, writeConnectionProtocol } from './lib/connection.mjs';
@@ -617,7 +618,11 @@ const chatConnection = () => {
         provider: { source: request.provider, model: request.model },
         stream: requestSettings?.stream !== false,
       }, options.signal);
-      yield* traceRequest(snapshots, sessionId, request, content, compiled ? {
+      const convertedTools = compiled !== null && connectionProtocolFor(requestState, connectionInfo) === 'chat-completions' &&
+        (request.provider === DEEPSEEK_OFFICIAL_PROVIDER || (betaPrefix &&
+          (requestState.prefixToolCalls === true || requestState.prefixOutputExtraction === true)));
+      const output = convertedTools ? retainToolCallReasoning(content) : content;
+      yield* traceRequest(snapshots, sessionId, request, output, compiled ? {
         warnings: [...compiled.warnings, ...(context?.warnings ?? [])],
         promptRegex: compiled.promptRegex,
       } : undefined);

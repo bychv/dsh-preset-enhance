@@ -52,7 +52,8 @@ flowchart TD
     BRIDGE --> MODEL
     MODEL --> RESPONSE[按请求配置转换响应]
     RESPONSE --> OUTPUT[正文 / 思考 / 标准工具调用]
-    OUTPUT --> DSH[DSH 展示或执行工具]
+    OUTPUT --> HISTORY[插件生成工具回复保留真实或空 reasoning 块]
+    HISTORY --> DSH[DSH 展示或执行工具]
     DSH -->|工具执行后继续请求| REQUEST
 ```
 
@@ -61,6 +62,8 @@ flowchart TD
 工具执行守卫是独立的最后一道校验：即使历史中已有工具调用，或模型自行生成调用，也会检查当前工具策略。编辑器保留完整的工具目录，不会因某工具被关闭就让它从可编辑列表中消失。
 
 实验性 SPreset 工具在同一准入准备阶段按 agent 注册，通过官方工具管线执行；调用消费在 `llm/stream` 中处理统一事件并生成宿主持久化的正文。脚本使用受限 QuickJS，详见 [SPreset 工具](api/SPRESET_TOOLS.md)。
+
+`src/lib/tool-history.mts` 在插件 Chat 适配器及插件转换输出的边界保留工具回复的 reasoning。已有真实思考原样交付；正常完成且没有 reasoning 块的工具回复补一个空块，由 DSH 一起持久化，后续回放不依赖插件继续启用。新增块使原生回放元数据的块索引失效时，撤回该元数据；纯正文、错误、取消和截断不新增块。原生 Messages 响应不经此处理，旧 Session 日志不批量改写。验证见[工具历史审计](testing/2026-12-11-MISSING_REASONING.md)。
 
 ### 动态解析、编译与预览
 
