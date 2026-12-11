@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { withRequestOptions } from '../lib/request-options.mjs';
 import { retainToolCallReasoning } from '../lib/tool-history.mjs';
+import { transformToolCallResponse } from '../lib/toolcall-prefill.mjs';
 import {
   ATTRIBUTION_PRODUCT, ATTRIBUTION_URL, ATTRIBUTION_VERSION_FALLBACK, DEFAULT_REQUEST_IMAGE_MAX_BYTES, DEEPSEEK_CHAT_BASE_URL,
   DEEPSEEK_CHAT_PROVIDER_ID, DEEPSEEK_CHAT_PROVIDER_NAME, DeepSeekFileStore, DeepSeekUploadIndex, FileResolutionFailure,
@@ -344,6 +345,56 @@ test('failed, truncated and text-only streams do not gain durable reasoning bloc
 test('a truncated SSE stream fails instead of completing silently', async () => {
   const parts = makeAdapter(() => sseResponse([textChunk('partial')]));
   await assert.rejects(collect(parts.adapter.stream(baseOptions())), (error) => error instanceof LlmError && error.code === 'STREAM_CLOSED');
+});
+
+test('a recovered DSML EOF completes through the real Chat adapter but incomplete and errored calls do not', async () => {
+  const call = '<｜DSML｜ calls><｜DSML｜ invoke name="noop"></｜DSML｜ invoke></｜DSML｜ calls>';
+  for (const ending of ['eof', 'stop-without-done', 'incomplete', 'error']) {
+    const payloads = [{ choices: [{ index: 0,
+      delta: { content: ending === 'incomplete' ? call.slice(0, 40) : call },
+      finish_reason: ending === 'stop-without-done' ? 'stop' : null,
+    }] }, ...ending === 'error' ? [{ error: { message: 'upstream failed' } }] : []];
+    const { adapter } = makeAdapter(() => transformToolCallResponse(sseResponse(payloads), { extractOutput: true }));
+    if (ending === 'error' || ending === 'incomplete') {
+      await assert.rejects(collect(adapter.stream(baseOptions())), error => error.code === 'STREAM_CLOSED');
+    } else {
+      const chunks = await collect(adapter.stream(baseOptions()));
+      assert.equal(chunks.at(-1).reason.kind, 'tool-calls', ending);
+      assert.equal(chunks.filter(chunk => chunk.type === 'block-end' && chunk.block.type === 'tool-call').length, 1);
+      assert.ok(chunks.some(chunk => chunk.type === 'block-end' && chunk.block.type === 'reasoning'));
+    }
+  }
+});
+
+test('returning the Chat stream releases its upstream reader before and after the finish event', async () => {
+  for (const phase of ['text', 'finish']) {
+    let controller, cancelled = false;
+    const body = new ReadableStream({
+      start(value) {
+        controller = value;
+        const payload = phase === 'text' ? textChunk('streaming') : {
+          choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'fixture',
+            function: { name: 'noop', arguments: '{}' } }] }, finish_reason: 'tool_calls' }],
+        };
+        controller.enqueue(new TextEncoder().encode('data: ' + JSON.stringify(payload) + '\n\n' +
+          (phase === 'finish' ? 'data: [DONE]\n\n' : '')));
+      },
+      cancel() { cancelled = true; },
+    });
+    const { adapter } = makeAdapter(() => new Response(body, { headers: { 'content-type': 'text/event-stream' } }),
+      { streamIdleTimeoutMs: 1000 });
+    const iterator = withRequestOptions(undefined, 'high', () => adapter.stream(baseOptions()));
+    try {
+      if (phase === 'text') await iterator.next();
+      else while ((await iterator.next()).value?.type !== 'finish') { /* consumer stops on finish */ }
+      await iterator.return();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(cancelled, true, phase + ': no reader or upstream transport remains open');
+    } finally {
+      if (!cancelled) controller.close();
+      await iterator.return();
+    }
+  }
 });
 
 test('caller cancellation surfaces as ABORTED', async () => {

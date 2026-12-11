@@ -98,6 +98,10 @@ export async function* parseSse(stream, onComment) {
         }
     }
     finally {
+        try {
+            await reader.cancel();
+        }
+        catch { /* Keep the original stream error authoritative. */ }
         reader.releaseLock();
     }
     throw new LlmError('SSE stream ended without [DONE]', 'STREAM_CLOSED');

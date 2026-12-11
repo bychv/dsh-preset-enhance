@@ -582,6 +582,10 @@ class DsmlStreamParser {
   }
 }
 
+function acceptsToolFinish(reason: unknown): boolean {
+  return reason == null || reason === 'stop' || reason === 'tool_calls';
+}
+
 export function transformToolCallJson(data: JsonObject, metadata: ResponseTransformMetadata): JsonObject {
   const output = { ...data };
   output.choices = Array.isArray(data.choices) ? data.choices.map((choice: any) => {
@@ -633,7 +637,7 @@ export function transformToolCallJson(data: JsonObject, metadata: ResponseTransf
     const captured = mergeToolCalls(message.tool_calls, reasoningToolCalls, contentToolCalls);
     if (captured.length > 0) {
       message.tool_calls = captured;
-      result.finish_reason = 'tool_calls';
+      if (acceptsToolFinish(choice.finish_reason)) result.finish_reason = 'tool_calls';
     }
     return result;
   }) : data.choices;
@@ -713,13 +717,22 @@ class ChoiceState {
       visible = this.parser.feed(extracted.content);
       delete delta.content;
     }
-    if (final) {
-      if (this.extractor) {
-        const tail = this.extractor.finish();
-        extractedReasoning += tail.reasoning;
-        if (tail.content.trim()) this.bodyObserved = true;
-        visible += this.parser.feed(tail.content);
+    if (final && this.extractor) {
+      const tail = this.extractor.finish();
+      extractedReasoning += tail.reasoning;
+      if (tail.content.trim()) this.bodyObserved = true;
+      visible += this.parser.feed(tail.content);
+    }
+    if (extractedReasoning) {
+      // Feed the final extracted thinking before draining its parser: the last
+      // content delta may contain both a complete tool call and the stop reason.
+      const visibleReasoning = this.reasoningParser.feed(extractedReasoning);
+      if (visibleReasoning) {
+        delta.reasoning_content = (typeof delta.reasoning_content === 'string' ? delta.reasoning_content : '') +
+          visibleReasoning;
       }
+    }
+    if (final) {
       if (this.nativeReasoningBuffer) {
         const fallback = extractTaggedOutputFallback(this.nativeReasoningBuffer);
         if (!this.bodyObserved && fallback.matched) {
@@ -742,19 +755,9 @@ class ChoiceState {
       const captured = mergeToolCalls(this.reasoningToolCalls, parsed.toolCalls);
       if (captured.length > 0) {
         delta.tool_calls = captured.map((call, index) => ({ index, ...call }));
-        result.finish_reason = 'tool_calls';
+        if (acceptsToolFinish(choice.finish_reason)) result.finish_reason = 'tool_calls';
       }
       this.finished = true;
-    }
-    if (extractedReasoning) {
-      // Reasoning the extractor reclassified out of the body goes through the same
-      // recognition rule as native reasoning: a DSML call that was written into the
-      // body but shown as thinking must still become a tool call.
-      const visibleReasoning = this.reasoningParser.feed(extractedReasoning);
-      if (visibleReasoning) {
-        delta.reasoning_content = (typeof delta.reasoning_content === 'string' ? delta.reasoning_content : '') +
-          visibleReasoning;
-      }
     }
     if (visible) delta.content = visible;
     result.delta = delta;
@@ -772,11 +775,17 @@ class ChoiceState {
     let visible = '';
     if (this.extractor) {
       const tail = this.extractor.finish();
-      reasoning += tail.reasoning;
+      reasoning += this.reasoningParser.feed(tail.reasoning);
       visible += this.parser.feed(tail.content);
     }
     if (this.nativeReasoningBuffer) {
-      reasoning += this.reasoningParser.feed(this.nativeReasoningBuffer);
+      // The shadow copy has already been streamed as reasoning. Only use it
+      // for the body fallback; replaying it would duplicate persisted thought.
+      const fallback = extractTaggedOutputFallback(this.nativeReasoningBuffer);
+      if (!this.bodyObserved && fallback.matched) {
+        this.bodyObserved = fallback.content.trim().length > 0;
+        visible += this.parser.feed(fallback.content);
+      }
       this.nativeReasoningBuffer = '';
     }
     const parsedReasoning = this.reasoningParser.finish();
@@ -813,12 +822,15 @@ function createSseTransform(metadata: ResponseTransformMetadata): TransformStrea
   const states = new Map<number, ChoiceState>();
   let buffer = '';
   let errored = false;
+  let done = false;
+  let completedTools = false;
   function transformPayload(payload: string | null, rawEvent: string, controller: { enqueue(chunk: string): void }): void {
     if (payload == null) {
       controller.enqueue(rawEvent + '\n\n');
       return;
     }
     if (payload.trim() === '[DONE]') {
+      done = true;
       if (!errored) {
         for (const state of states.values()) {
           if (state.finished) continue;
@@ -858,7 +870,9 @@ function createSseTransform(metadata: ResponseTransformMetadata): TransformStrea
         states.set(index, state);
       }
       state.template = chunk;
-      return state.transform(choice);
+      const transformed = state.transform(choice);
+      completedTools ||= transformed.finish_reason === 'tool_calls' && transformed.delta?.tool_calls?.length > 0;
+      return transformed;
     });
     controller.enqueue(encodeSse({ ...chunk, choices }));
   }
@@ -883,6 +897,7 @@ function createSseTransform(metadata: ResponseTransformMetadata): TransformStrea
           if (state.finished) continue;
           const drained = state.finalize();
           const capturedCalls = drained.toolCalls.length > 0;
+          completedTools ||= capturedCalls;
           if (drained.content || drained.reasoning || capturedCalls) {
             controller.enqueue(encodeSse(syntheticChunk(state.template, {
               index: state.index,
@@ -895,6 +910,9 @@ function createSseTransform(metadata: ResponseTransformMetadata): TransformStrea
             })));
           }
         }
+        // EOF compatibility only settles proven complete recovered calls. A text-only,
+        // truncated, errored or cancelled stream keeps the adapter's strict EOF behavior.
+        if (!done && completedTools) controller.enqueue(encodeSse('[DONE]'));
       }
     },
   });

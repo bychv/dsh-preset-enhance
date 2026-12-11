@@ -65,7 +65,7 @@ export interface DeepSeekChatDependencies {
 
 /** Abort-driven per-read idle watchdog: pulses on transport activity. */
 /** Per-request idle facts shared with the stream error mapping. */
-interface IdleState { timedOut: boolean }
+interface IdleState { timedOut: boolean; stop?: () => void }
 
 /** Structural view of the TransformStream controller used here (no DOM lib). */
 interface IdleController { enqueue(chunk: Uint8Array): void; error(reason?: unknown): void }
@@ -77,6 +77,7 @@ interface IdleController { enqueue(chunk: Uint8Array): void; error(reason?: unkn
  */
 function idleTimeoutStream(timeoutMs: number, state: IdleState): TransformStream<Uint8Array, Uint8Array> {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  state.stop = () => { if (timer !== undefined) clearTimeout(timer); timer = undefined; };
   const arm = (controller: IdleController): void => {
     if (timer !== undefined) clearTimeout(timer);
     timer = setTimeout(() => { state.timedOut = true; controller.error(new Error(STREAM_IDLE_TIMEOUT_CODE)); }, timeoutMs);
@@ -84,7 +85,7 @@ function idleTimeoutStream(timeoutMs: number, state: IdleState): TransformStream
   return new TransformStream({
     start(controller: IdleController) { arm(controller); },
     transform(chunk: Uint8Array, controller: IdleController) { arm(controller); controller.enqueue(chunk); },
-    flush() { if (timer !== undefined) clearTimeout(timer); },
+    flush() { state.stop?.(); },
   });
 }
 
@@ -184,8 +185,9 @@ export class DeepSeekChatAdapter {
       : AbortSignal.any([options.signal, consumer.signal]);
     const idle: IdleState = { timedOut: false };
     let exhausted = false;
+    let iterator: AsyncIterator<StreamChunk> | undefined;
     try {
-      const iterator = retainToolCallReasoning(this.request(options, upstream, connection, apiKey, idle))[Symbol.asyncIterator]();
+      iterator = retainToolCallReasoning(this.request(options, upstream, connection, apiKey, idle))[Symbol.asyncIterator]();
       for (;;) {
         const result = await iterator.next();
         if (result.done === true) { exhausted = true; return; }
@@ -208,7 +210,9 @@ export class DeepSeekChatAdapter {
       throw this.fail('DeepSeek API stream from ' + connection.baseURL + ' failed', 'TRANSPORT', { cause: error });
     } finally {
       // The consumer controller owns termination for every exit path.
+      idle.stop?.();
       consumer.abort('DeepSeek stream consumer stopped');
+      await iterator?.return?.();
       if (exhausted) { /* normal completion */ }
     }
   }

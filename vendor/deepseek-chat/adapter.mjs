@@ -25,6 +25,8 @@ const STREAM_IDLE_TIMEOUT_CODE = 'LLM_STREAM_IDLE_TIMEOUT';
  */
 function idleTimeoutStream(timeoutMs, state) {
     let timer;
+    state.stop = () => { if (timer !== undefined)
+        clearTimeout(timer); timer = undefined; };
     const arm = (controller) => {
         if (timer !== undefined)
             clearTimeout(timer);
@@ -33,8 +35,7 @@ function idleTimeoutStream(timeoutMs, state) {
     return new TransformStream({
         start(controller) { arm(controller); },
         transform(chunk, controller) { arm(controller); controller.enqueue(chunk); },
-        flush() { if (timer !== undefined)
-            clearTimeout(timer); },
+        flush() { state.stop?.(); },
     });
 }
 function providerRetryAfterMs(value) {
@@ -123,8 +124,9 @@ export class DeepSeekChatAdapter {
             : AbortSignal.any([options.signal, consumer.signal]);
         const idle = { timedOut: false };
         let exhausted = false;
+        let iterator;
         try {
-            const iterator = retainToolCallReasoning(this.request(options, upstream, connection, apiKey, idle))[Symbol.asyncIterator]();
+            iterator = retainToolCallReasoning(this.request(options, upstream, connection, apiKey, idle))[Symbol.asyncIterator]();
             for (;;) {
                 const result = await iterator.next();
                 if (result.done === true) {
@@ -154,7 +156,9 @@ export class DeepSeekChatAdapter {
         }
         finally {
             // The consumer controller owns termination for every exit path.
+            idle.stop?.();
             consumer.abort('DeepSeek stream consumer stopped');
+            await iterator?.return?.();
             if (exhausted) { /* normal completion */ }
         }
     }

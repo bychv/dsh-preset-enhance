@@ -442,6 +442,45 @@ async function streamResult(frames, metadata) {
   };
 }
 
+test('extracted thinking tool calls in the final content delta match non-stream recovery', async () => {
+  const content = '<thinking>Fictional plan. ' + dsmlWrap(dsmlInvoke('noop', [])) + '</thinking><content></content>';
+  const expected = transformToolCallJson({ choices: [{ index: 0,
+    message: { role: 'assistant', content }, finish_reason: 'stop',
+  }] }, { extractOutput: true }).choices[0].message.tool_calls;
+  for (const parts of [[content], [...content]]) {
+    const result = await streamResult(parts.map((part, index) => sseFrame({ choices: [{ index: 0,
+      delta: { content: part }, finish_reason: index === parts.length - 1 ? 'stop' : null,
+    }] })).concat(sseFrame('[DONE]')), { extractOutput: true });
+    assert.deepEqual(result.calls.map(call => call.function), expected.map(call => call.function));
+    assert.equal(result.choices.findLast(choice => choice.finish_reason)?.finish_reason, 'tool_calls');
+    assert.doesNotMatch(result.shown, /DSML|invoke name=/u);
+  }
+});
+
+test('EOF recovery does not emit native reasoning a second time from the extraction shadow buffer', async () => {
+  const reasoning = 'Fictional reasoning before the tool. ';
+  const result = await streamResult([
+    sseFrame({ choices: [{ index: 0, delta: { reasoning_content: reasoning }, finish_reason: null }] }),
+    sseFrame({ choices: [{ index: 0, delta: { content: dsmlWrap(dsmlInvoke('noop', [])) }, finish_reason: null }] }),
+  ], { extractOutput: true });
+  assert.equal(result.calls.length, 1);
+  assert.equal(result.choices.map(choice => choice.delta?.reasoning_content ?? '').join(''), reasoning);
+});
+
+test('recovered calls never turn a token-limit or error finish into a successful tool finish', async () => {
+  const content = dsmlWrap(dsmlInvoke('noop', []));
+  for (const finish_reason of ['length', 'error']) {
+    const json = transformToolCallJson({ choices: [{ index: 0,
+      message: { role: 'assistant', content }, finish_reason,
+    }] }, {});
+    assert.equal(json.choices[0].finish_reason, finish_reason);
+    const streamed = await streamResult([
+      sseFrame({ choices: [{ index: 0, delta: { content }, finish_reason }] }), sseFrame('[DONE]'),
+    ], {});
+    assert.equal(streamed.choices.findLast(choice => choice.finish_reason)?.finish_reason, finish_reason);
+  }
+});
+
 test('two identical calls written once each are both delivered, not deduplicated', async () => {
   // Only a repeat a previous channel already delivered is a duplicate. The same call
   // written twice in one channel is a deliberate sequence (note: 2026-10-07).
