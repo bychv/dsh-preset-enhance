@@ -7,7 +7,7 @@ import { MAX_PRESET_CONTEXT_BYTES, PRESET_CONTEXT_BLOCK, contextFilesOf, presetC
 import { applyHistoryPatches, historyInsertionIndex, validateHistoryPatches } from './history-patches.mjs';
 import { createMacroContext, renderMacros } from './macros.mjs';
 import { resolveTemplateBindings, templateBindings } from './template-bindings.mjs';
-import { PREFILL_DEPTH, applyChatSegments, buildChatDepths, chatTargetOf, planChatMessage, readPromptRegexOptions, readRegexScripts, regexName } from './prompt-regex.mjs';
+import { PREFILL_DEPTH, applyChatSegments, buildChatDepths, chatTargetOf, depthInWindow, planChatMessage, readPromptRegexOptions, readRegexScripts, regexName, regexPlacement } from './prompt-regex.mjs';
 import type { ChatMessagePlan } from './prompt-regex.mjs';
 import { getRegexRunner } from './regex-runner.mjs';
 import type {
@@ -309,7 +309,14 @@ export function compilePreset(preset: SillyTavernPreset, history: HostMessage[] 
   const promptRegex = readPromptRegexOptions(preset);
   const regexScripts = promptRegex.enabled ? readRegexScripts(preset) : [];
   const regexApplied = new Set<string>();
-  if (regexScripts.length > 0) {
+  const candidates = regexScripts.flatMap(script => {
+    if (script.disabled === true || script.promptOnly !== true || typeof script.findRegex !== 'string' || !script.findRegex) return [];
+    const { targets } = regexPlacement(script.placement);
+    return targets.length ? [{ script, targets }] : [];
+  });
+  if (candidates.length > 0) {
+    const eligible = (target: 'user' | 'assistant', depth: number) =>
+      candidates.some(rule => rule.targets.includes(target) && depthInWindow(rule.script, depth));
     const depths = buildChatDepths(history);
     const planned: { plan: ChatMessagePlan; index: number }[] = [];
     for (let index = 0; index < messages.length; index++) {
@@ -317,16 +324,17 @@ export function compilePreset(preset: SillyTavernPreset, history: HostMessage[] 
       const depth = message === undefined ? undefined : depths.get(message.id ?? '');
       const target = message === undefined || depth === undefined ? undefined : chatTargetOf(message);
       if (message === undefined || depth === undefined || target === undefined) continue;
+      if (!eligible(target, depth)) continue;
       planned.push({ plan: planChatMessage(message, target, depth), index });
     }
     const prefix = messages.at(-1);
     const prefill = promptRegex.includePrefill && prefix !== undefined && prefix.role === 'assistant' &&
-      prefix.source?.kind === 'plugin' && prefix.source.plugin === 'dsh-preset-enhance'
+      prefix.source?.kind === 'plugin' && prefix.source.plugin === 'dsh-preset-enhance' && eligible('assistant', PREFILL_DEPTH)
       ? planChatMessage(prefix, 'assistant', PREFILL_DEPTH)
       : undefined;
     if (planned.length > 0 || prefill !== undefined) {
       const segments = [...planned.flatMap(entry => entry.plan.segments), ...(prefill?.segments ?? [])];
-      const result = getRegexRunner().run({ segments, scripts: regexScripts, seed: ctx.seed, draws: ctx.draws,
+      const result = getRegexRunner().run({ segments, scripts: candidates.map(rule => rule.script), seed: ctx.seed, draws: ctx.draws,
         local: { ...ctx.local }, global: { ...ctx.global }, values: { ...ctx.values } });
       // Rules and their macros ran in the worker: adopt its variable state before returning, so a
       // variable a replacement set is visible to the next compilation.

@@ -1,4 +1,4 @@
-import { mkdir, readFile, readdir } from 'node:fs/promises';
+import { mkdir, readFile, readdir, stat } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
 import { atomicFilePath, cleanAtomicTemps, isErrno, withWriterLock, writeAtomicFile } from './atomic-file.mjs';
 import { normalizeToolState } from './tool-presets.mjs';
@@ -196,6 +196,7 @@ export class PresetStoreClosedError extends Error {
 /** Serialized atomic updates prevent lost editor writes. */
 export class PresetStore {
   readonly file: string;
+  #snapshot?: { stamp: string; state: PresetState } | undefined;
   #key: string;
   #closed = false;
   #closing: Promise<void> | null = null;
@@ -219,7 +220,30 @@ export class PresetStore {
 
   /** Side-effect free: reading a missing file returns a fresh state and does not create it. */
   async read(): Promise<PresetState> {
-    return (await this.#read()).state;
+    return structuredClone(await this.snapshot());
+  }
+
+  async snapshot(): Promise<PresetState> {
+    const info = await stat(this.file, { bigint: true }).catch(error => {
+      if (isErrno(error, 'ENOENT')) return undefined;
+      throw error;
+    });
+    if (!info) {
+      this.#snapshot = undefined;
+      return initialState();
+    }
+    const stamp = [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(':');
+    if (this.#snapshot?.stamp === stamp) return this.#snapshot.state;
+    const { state } = await this.#read();
+    const pending: object[] = [state];
+    while (pending.length) {
+      const value = pending.pop()!;
+      if (Object.isFrozen(value)) continue;
+      Object.freeze(value);
+      for (const child of Object.values(value)) if (child && typeof child === 'object') pending.push(child);
+    }
+    if (!this.#closed) this.#snapshot = { stamp, state };
+    return state;
   }
 
   /** Clean abandoned temps and compact legacy sessions on activation. */
@@ -236,6 +260,10 @@ export class PresetStore {
 
   /** Post-commit notifications, shared across instances of the same state file. */
   subscribe(listener: (state: PresetState) => void): () => void {
+    return this.observe(state => listener(structuredClone(state)));
+  }
+
+  observe(listener: (state: Readonly<PresetState>) => void): () => void {
     const queue = queueFor(this.#key);
     (queue.listeners ??= new Set()).add(listener);
     return () => { queue.listeners?.delete(listener); };
@@ -259,12 +287,15 @@ export class PresetStore {
         const result = await fn(state);
         options.signal?.throwIfAborted();
         const write = (options.compactLegacy && legacySessions) || (options.shouldWrite?.(result) ?? true);
-        if (write) await writeAtomicFile(file, JSON.stringify(state), options.signal);
+        if (write) {
+          await writeAtomicFile(file, JSON.stringify(state), options.signal);
+          this.#snapshot = undefined;
+        }
         return { result, committed: write ? state : undefined };
       }, options.signal);
       const { committed } = outcome;
       if (committed) for (const listener of queueFor(this.#key).listeners ?? []) {
-        try { listener(structuredClone(committed)); } catch { /* Observers cannot fail a committed write. */ }
+        try { listener(committed); } catch { /* Observers cannot fail a committed write. */ }
       }
       return outcome.result;
     });
@@ -286,6 +317,7 @@ export class PresetStore {
    */
   close(): Promise<void> {
     this.#closed = true;
+    this.#snapshot = undefined;
     this.#closing ??= this.drain();
     return this.#closing;
   }

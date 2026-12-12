@@ -1,7 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { RequestSnapshots, traceRequest } from '../lib/request-preview.mjs';
+import { RequestSnapshots, traceRequest, messageOrigins, previewMessages } from '../lib/request-preview.mjs';
 import { installDeepSeekBetaBridge } from '../lib/deepseek-beta.mjs';
+
+test('preview maps repeated content once per occurrence, separately by role', () => {
+  const content = [{ type: 'text', text: 'same' }];
+  const origins = messageOrigins([
+    { role: 'assistant', content, source: { kind: 'plugin' } },
+    { role: 'user', content },
+    { role: 'assistant', content },
+  ]);
+  const messages = ['assistant', 'assistant', 'user', 'assistant'].map(role => ({ role, content: 'same' }));
+  messages.splice(1, 0, { role: 'assistant', content: 'different' });
+  assert.deepEqual(previewMessages({ messages }, origins).map(row => row.previewHistory), [false, false, true, true, false]);
+});
 
 test('Raw captures bytes after Beta/DSML transformation and before failed response', async () => {
   const original = globalThis.fetch;

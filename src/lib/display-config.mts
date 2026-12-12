@@ -51,7 +51,7 @@ export function installDisplayConfig(ctx: PluginContext, store: PresetStore,
       const sessionId = new URL(String(req.url ?? ''), 'http://preset.local').searchParams.get('sessionId') ?? '';
       if (!sessionId || !ctx.sessions.get(sessionId)) return json(res, 400, { error: '需要有效会话' });
       if (!streaming || !res.write) {
-        try { return json(res, 200, snapshot(await store.read(), sessionId)); }
+        try { return json(res, 200, snapshot(await store.snapshot(), sessionId)); }
         catch { return json(res, 503, { error: '显示配置不可用' }); }
       }
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', 'x-accel-buffering': 'no' });
@@ -64,9 +64,9 @@ export function installDisplayConfig(ctx: PluginContext, store: PresetStore,
           if (value.revision !== last) { last = value.revision; res.write!('data: ' + JSON.stringify(value) + '\n\n'); }
         } catch { close(); }
       };
-      const notify = () => { void store.read().then(send).catch(close); };
+      const notify = () => { void store.snapshot().then(send).catch(close); };
       statusListeners.add(notify);
-      const unsubscribe = store.subscribe(send);
+      const unsubscribe = store.observe(send);
       let listeners = sessionListeners.get(sessionId);
       if (!listeners) sessionListeners.set(sessionId, listeners = new Set());
       listeners.add(send);
@@ -83,7 +83,7 @@ export function installDisplayConfig(ctx: PluginContext, store: PresetStore,
         res.end();
       };
       closers.add(close); res.on?.('close', close);
-      try { send(await store.read()); } catch { close(); }
+      try { send(await store.snapshot()); } catch { close(); }
     },
   }), 'preset-enhance: display configuration');
   for (const streaming of [false, true]) ctx.effect(() => ctx.webServer.register({

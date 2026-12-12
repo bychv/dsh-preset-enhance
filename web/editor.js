@@ -134,7 +134,7 @@ function markDirty() {
 }
 async function api(body, options = {}) {
   const requestedMode = inputModeId;
-  const res = await fetch(`/preset-enhance/api?sessionId=${encodeURIComponent(sessionId)}${!sessionId && inputModeId ? '&modeId=' + encodeURIComponent(inputModeId) : ''}`, body ? {
+  const res = await fetch(`/preset-enhance/api?sessionId=${encodeURIComponent(sessionId)}${!sessionId && inputModeId ? '&modeId=' + encodeURIComponent(inputModeId) : ''}${options.connectionOnly ? '&connectionOnly=1' : ''}`, body ? {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ revision: state.revision, ...(!sessionId && inputModeId ? { modeId: inputModeId } : {}), ...body }),
@@ -3862,7 +3862,7 @@ async function refreshConnectionState() {
   if (connectionSwitchSaving) return;
   const generation = ++connectionRefreshGeneration;
   try {
-    const latest = await api();
+    const latest = await api(undefined, { connectionOnly: true });
     if (generation !== connectionRefreshGeneration || connectionSwitchSaving) return;
     const modeChanged = state.sessionMode !== latest.sessionMode;
     const safetyChanged = !safetyCheckSaving && latest.revision >= state.revision && state.deepseekSafetyCheck !== latest.deepseekSafetyCheck;

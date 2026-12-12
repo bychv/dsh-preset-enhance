@@ -311,7 +311,7 @@ export async function apply(ctx, config = {}) {
         clearPresetEnhanceUnavailableReason();
     }
     const refreshPolicies = (state) => { policySnapshot = toolPolicySnapshot(state); };
-    ctx.effect(() => store.subscribe(state => {
+    ctx.effect(() => store.observe(state => {
         refreshPolicies(state);
         deepseekSafetyCheck = state.deepseekSafetyCheck;
         stripHarnessHeaders = state.stripHarnessHeaders === true;
@@ -377,7 +377,7 @@ export async function apply(ctx, config = {}) {
         const incoming = options.messages ?? [];
         const history = exclusive ? presetModeHistory(incoming) : incoming;
         const observed = catalogFromTools(options.tools);
-        const initial = (await store.read());
+        const initial = await store.snapshot();
         refreshPolicies(initial);
         const explicit = ownGet(initial.bindings, sessionId);
         const effectiveBinding = (state) => resolveSessionBinding(state, session, sessionId);
@@ -421,7 +421,7 @@ export async function apply(ctx, config = {}) {
                         (connectionInfo?.protocol === 'chat-completions' || options.provider === DEEPSEEK_CHAT_PROVIDER_ID),
                     revision: initial.revision, target: record.preset.dsh_prefill_target === 'content' ? 'content' : 'reasoning',
                     bindingKey: digest({ binding, preset: record.preset, editVersion: record.editVersion, postToolPrefixMode: initial.postToolPrefixMode, postToolPrefixText: initial.postToolPrefixText }),
-                    watch: invalidate => store.subscribe(current => {
+                    watch: invalidate => store.observe(current => {
                         if (dependencyKey(current) !== expectedDependency)
                             invalidate();
                     }),
@@ -770,7 +770,7 @@ export async function apply(ctx, config = {}) {
                 if (req.method === 'GET') {
                     let state;
                     try {
-                        state = (await store.read());
+                        state = await store.snapshot();
                     }
                     catch (error) {
                         return respond(res, 200, degradedPayload(startupError ?? describeStartupFailure('无法读取状态文件', store.file, error)));
@@ -806,9 +806,6 @@ export async function apply(ctx, config = {}) {
                     const connectionInfo = sessionConnection(ctx, sessionId);
                     const fallback = !ownGet(state.bindings, sessionId) ? autoBindingForSession(state, session, liveMode) : undefined;
                     const modeDefault = defaultRecordForSession(state, session, liveMode);
-                    const modes = await agentModeRows(ctx);
-                    const discovered = await discoverModeToolCatalogs(ctx, modes);
-                    const catalogs = requestToolCatalogs(ctx, state, discovered.catalogs, sessionId);
                     let dshSystemTemplate;
                     try {
                         dshSystemTemplate = await readDshSystemTemplate(ctx, sessionId, liveMode);
@@ -816,26 +813,14 @@ export async function apply(ctx, config = {}) {
                     catch (error) {
                         dshSystemTemplate = { available: false, modeId: liveMode, warnings: [String(error)] };
                     }
-                    return respond(res, 200, {
+                    const connectionState = {
                         dshSystemTemplate,
                         revision: state.revision,
                         startupError,
-                        presets: state.presets,
-                        binding: ownGet(state.bindings, sessionId) ?? fallback ?? { enabled: false },
-                        selectedPresetId: state.selectedPresetId ?? defaultRecord(state)?.id ?? null,
-                        postToolPrefixMode: state.postToolPrefixMode,
-                        postToolPrefixText: state.postToolPrefixText,
                         deepseekSafetyCheck: state.deepseekSafetyCheck,
                         stripHarnessHeaders: state.stripHarnessHeaders === true,
-                        deepseekBetaPrefix: state.deepseekBetaPrefix === true,
-                        forcePrefill: state.forcePrefill === true,
-                        prefixToolCalls: state.prefixToolCalls === true,
-                        prefixOutputExtraction: state.prefixOutputExtraction === true,
-                        prefixNonOfficialRemoveTools: state.prefixNonOfficialRemoveTools !== false,
-                        outputExtractionTemplate: OUTPUT_EXTRACTION_PROMPT_TEMPLATE,
                         modeDefaultPresetId: modeDefault?.id ?? null,
                         modeDefaultName: modeDefault?.name ?? null,
-                        modeDefaultPresets: state.modeDefaultPresets,
                         subagentPresetMode: state.subagentPresetMode,
                         subagentPresetId: state.subagentPresetId,
                         subagentPresetSince: state.subagentPresetSince,
@@ -844,6 +829,29 @@ export async function apply(ctx, config = {}) {
                         sidePresetSince: state.sidePresetSince,
                         presetMode: liveMode === AGENT_PRESET_ID,
                         sessionMode: liveMode,
+                        protocol: sessionId ? protocolObserver.last(sessionId) ?? null : null,
+                        connectionChoice: connectionSelection(ctx, sessionId),
+                        protocolNotes: lastCompilation?.protocolNotes ?? [],
+                    };
+                    if (url.searchParams.get('connectionOnly') === '1')
+                        return respond(res, 200, connectionState);
+                    const modes = await agentModeRows(ctx);
+                    const discovered = await discoverModeToolCatalogs(ctx, modes);
+                    const catalogs = requestToolCatalogs(ctx, state, discovered.catalogs, sessionId);
+                    return respond(res, 200, {
+                        ...connectionState,
+                        presets: state.presets,
+                        binding: ownGet(state.bindings, sessionId) ?? fallback ?? { enabled: false },
+                        selectedPresetId: state.selectedPresetId ?? defaultRecord(state)?.id ?? null,
+                        postToolPrefixMode: state.postToolPrefixMode,
+                        postToolPrefixText: state.postToolPrefixText,
+                        deepseekBetaPrefix: state.deepseekBetaPrefix === true,
+                        forcePrefill: state.forcePrefill === true,
+                        prefixToolCalls: state.prefixToolCalls === true,
+                        prefixOutputExtraction: state.prefixOutputExtraction === true,
+                        prefixNonOfficialRemoveTools: state.prefixNonOfficialRemoveTools !== false,
+                        outputExtractionTemplate: OUTPUT_EXTRACTION_PROMPT_TEMPLATE,
+                        modeDefaultPresets: state.modeDefaultPresets,
                         agentModes: modes,
                         autoEnableModes: state.autoEnableModes,
                         dshSystemPromptText: dshSystemPromptText(session?.deriveMessages?.() ?? []),
@@ -863,15 +871,8 @@ export async function apply(ctx, config = {}) {
                         toolPresetRefCounts: presetReferenceCounts(state),
                         unresolvedToolRefs: unresolvedToolRefs(state, catalogs),
                         last: lastCompilation ?? null,
-                        // Null until a request has actually been observed for THIS session; without a
-                        // session id the panel has nothing to report and must not fall back to another
-                        // session's (or a session-less) observation.
-                        protocol: sessionId ? protocolObserver.last(sessionId) ?? null : null,
                         protocolMode: state.protocolMode,
                         connection: connectionInfo,
-                        // 0.1.7: which connection sessions are routed to, and the ones we can route to.
-                        connectionChoice: connectionSelection(ctx, sessionId),
-                        protocolNotes: lastCompilation?.protocolNotes ?? [],
                         protocolSwitched: Boolean(sessionId && protocolObserver.last(sessionId)?.switchedFrom),
                         protocolMismatch: presetProtocolMismatch(state, sessionId, session, protocolObserver, connectionInfo),
                     });

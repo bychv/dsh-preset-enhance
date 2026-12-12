@@ -111,6 +111,31 @@ test('agent preset mode refreshes managed files while keeping unrelated files', 
     assert.match(await readFile(join(destination, 'agent.cordis.yml'), 'utf8'), /includeRuntimeContext: false/);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+test('store snapshots invalidate on replacement and deletion, mutable consumers stay isolated', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'preset-cache-'));
+  const file = join(dir, 'state.json');
+  const store = new PresetStore(file), other = new PresetStore(file);
+  const unsubscribe = store.subscribe(state => { state.global.name = 'subscriber'; });
+  try {
+    await store.transaction(state => { state.global.name = 'first'; });
+    const cached = await store.snapshot();
+    assert.equal(cached.global.name, 'first');
+    assert.throws(() => { cached.global.name = 'mutated'; }, TypeError);
+    (await store.read()).global.name = 'draft';
+    assert.equal((await store.snapshot()).global.name, 'first');
+    await other.transaction(state => { state.global.name = 'other'; });
+    assert.equal((await store.snapshot()).global.name, 'other');
+    await store.transaction(state => { state.global.name += '!'; });
+    assert.equal((await other.snapshot()).global.name, 'other!');
+    await rm(file);
+    assert.deepEqual((await store.snapshot()).global, {});
+  } finally {
+    unsubscribe();
+    await Promise.all([store.close(), other.close()]);
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('routing: no-op cache hits, frozen input and durable macro replay after reload', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'dsh-preset-route-'));
   try {

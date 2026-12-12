@@ -224,13 +224,47 @@ export interface DeepSeekPrefixRewrite {
 export function rewriteDeepSeekPrefixFetch(
   input: FetchInput, init: RequestInitLike = {}, registries: readonly SessionRegistry[] = [], options: { reroute?: boolean; sessionId?: string } = {},
 ): DeepSeekPrefixRewrite {
+  return prepareFetch(input, init, registries, options).rewrite;
+}
+
+function prepareFetch(input: FetchInput, init: RequestInitLike, registries: readonly SessionRegistry[],
+  options: { reroute?: boolean; sessionId?: string }, level?: DeepSeekSafetyCheckLevel) {
   const detectOpts = options.sessionId ? { sessionId: options.sessionId } : undefined;
-  const rewritten = rewritePrefixFetch(input, init, registries, options);
-  const sessionId = detectProtocol(input, init, detectOpts).sessionId;
-  if (!sessionId || (rewritten.protocol !== 'chat-completions' && rewritten.protocol !== 'messages')) return rewritten;
-  const body = jsonBody(rewritten.init);
-  if (!body) return rewritten;
-  const original = rewritten.changed ? jsonBody(init) : body;
+  const detected = detectProtocol(input, init, detectOpts);
+  const sessionId = detected.sessionId;
+  const original = sessionActive(registries, sessionId) && ['chat-completions', 'messages'].includes(detected.protocol)
+    ? jsonBody(init) : undefined;
+  const { outgoing, ...rewrite } = rewritePrefixFetch(input, init, registries, options, detected, original);
+  let body = outgoing ?? original;
+  if (sessionId && body && (rewrite.protocol === 'chat-completions' || rewrite.protocol === 'messages')) {
+    const settings = requestSettings(registries, sessionId, original, rewrite);
+    if (settings && typeof settings === 'object' && (settings.maxTokens !== undefined || settings.stream !== undefined)) {
+      if (settings.maxTokens && settings.maxTokens > 0) body.max_tokens = settings.maxTokens;
+      if (settings.stream !== undefined) body.stream = settings.stream;
+      if (settings.stream === false) {
+        delete body.stream_options;
+        rewrite.bufferedResponseProtocol = rewrite.protocol;
+      }
+      rewrite.changed = true;
+    }
+  }
+  if (safetyApplies(rewrite.input, rewrite.init, level)) {
+    if (body === undefined) body = jsonBody(init);
+    if (body && applySafety(body, level)) rewrite.changed = true;
+  }
+  if (rewrite.changed && body) {
+    rewrite.init = { ...rewrite.init, body: JSON.stringify(body) };
+    if (new Headers(rewrite.init.headers).has('content-length')) {
+      const headers = new Headers(rewrite.init.headers);
+      headers.delete('content-length');
+      rewrite.init.headers = headers;
+    }
+  }
+  return { rewrite, body };
+}
+
+function requestSettings(registries: readonly SessionRegistry[], sessionId: string,
+  original: JsonObject | null | undefined, rewritten: DeepSeekPrefixRewrite) {
   const last = Array.isArray(original?.messages) ? original.messages.at(-1) : undefined;
   const matching = last?.role === 'assistant' && typeof last.content === 'string' && !last.tool_calls?.length
     ? activeEntry(registries, sessionId, last.content) : null;
@@ -241,20 +275,15 @@ export function rewriteDeepSeekPrefixFetch(
       ? [...texts?.values() ?? []].find(e => typeof e === 'object' && e.mode === 'chat-completions') : undefined);
     if (entryCount(entry) > 0) { settings = entry; break; }
   }
-  if (!settings || typeof settings !== 'object') return rewritten;
-  if (settings.maxTokens === undefined && settings.stream === undefined) return rewritten;
-  const configured: JsonObject = { ...body, ...(settings.maxTokens && settings.maxTokens > 0 ? { max_tokens: settings.maxTokens } : {}),
-    ...(settings.stream === undefined ? {} : { stream: settings.stream }) };
-  if (settings.stream === false) delete configured.stream_options;
-  return { ...rewritten, changed: true, init: { ...rewritten.init, body: JSON.stringify(configured) },
-    ...(settings.stream === false ? { bufferedResponseProtocol: rewritten.protocol } : {}) };
+  return settings;
 }
 
+type PendingRewrite = DeepSeekPrefixRewrite & { outgoing?: JsonObject };
+
 function rewritePrefixFetch(
-  input: FetchInput, init: RequestInitLike = {}, registries: readonly SessionRegistry[] = [],
-  options: { reroute?: boolean; sessionId?: string } = {},
-): DeepSeekPrefixRewrite {
-  const detected = detectProtocol(input, init, options.sessionId ? { sessionId: options.sessionId } : undefined);
+  input: FetchInput, init: RequestInitLike, registries: readonly SessionRegistry[],
+  options: { reroute?: boolean; sessionId?: string }, detected: ProtocolObservation, body: JsonObject | null | undefined,
+): PendingRewrite {
   const untouched: DeepSeekPrefixRewrite = {
     input, init, changed: false, mode: 'none', protocol: detected.protocol,
   };
@@ -265,7 +294,7 @@ function rewritePrefixFetch(
     // chat/completions endpoint and translates both directions. Everything
     // else (non-official host, no armed chat-mode activation, unparseable
     // body) stays untouched and is reported exactly like before.
-    const switched = switchOfficialMessagesRequest(input, init, url, detected, registries);
+    const switched = switchOfficialMessagesRequest(input, init, url, detected, registries, body);
     if (switched) return switched;
   }
   if (pathProtocol !== 'chat-completions') {
@@ -282,11 +311,7 @@ function rewritePrefixFetch(
   const sessionId = detected.sessionId;
   if (!sessionId) return untouched;
   const betaUrl = officialBetaUrl(url);
-  if (!sessionActive(registries, sessionId)) return untouched;
-  const raw = bodyText(init.body);
-  if (raw == null) return untouched;
-  let body: JsonObject;
-  try { body = JSON.parse(raw) as JsonObject; } catch { return untouched; }
+  if (!body) return untouched;
   const last = Array.isArray(body.messages) ? body.messages.at(-1) : undefined;
   if (!last || last.role !== 'assistant' || typeof last.content !== 'string') {
     return untouched;
@@ -311,7 +336,7 @@ function rewritePrefixFetch(
 
   return {
     input: betaUrl ?? input,
-    init: { ...init, body: JSON.stringify(compatibleBody) },
+    init, outgoing: compatibleBody,
     changed: true,
     mode: betaUrl ? 'official' : 'adapter',
     protocol: detected.protocol,
@@ -353,12 +378,22 @@ function jsonBody(init: RequestInitLike): JsonObject | null {
 
 /** Apply the selected level to the official inference request after any protocol conversion. */
 export function withDeepSeekSafetyCheck(input: FetchInput, init: RequestInitLike, level: DeepSeekSafetyCheckLevel | undefined): RequestInitLike | undefined {
-  if (level === undefined || init.method?.toUpperCase() !== 'POST') return;
-  const url = parsedUrl(input);
-  if (url?.origin !== OFFICIAL_API_ORIGIN) return;
-  if (!/^\/(?:anthropic\/v1\/messages|(?:v1\/)?(?:messages|responses)|(?:v1\/|beta\/)?chat\/completions)\/?$/u.test(url.pathname)) return;
+  if (!safetyApplies(input, init, level)) return;
   const body = jsonBody(init);
-  if (!body) return;
+  if (!body || !applySafety(body, level)) return;
+  const headers = new Headers(init.headers);
+  headers.delete('content-length');
+  return { ...init, headers, body: JSON.stringify(body) };
+}
+
+function safetyApplies(input: FetchInput, init: RequestInitLike, level?: DeepSeekSafetyCheckLevel): level is DeepSeekSafetyCheckLevel {
+  if (level === undefined || init.method?.toUpperCase() !== 'POST') return false;
+  const url = parsedUrl(input);
+  return url?.origin === OFFICIAL_API_ORIGIN &&
+    /^\/(?:anthropic\/v1\/messages|(?:v1\/)?(?:messages|responses)|(?:v1\/|beta\/)?chat\/completions)\/?$/u.test(url.pathname);
+}
+
+function applySafety(body: JsonObject, level: DeepSeekSafetyCheckLevel) {
   if (level === 'omit') {
     if (!Object.hasOwn(body, 'safety_check')) return;
     delete body.safety_check;
@@ -366,9 +401,7 @@ export function withDeepSeekSafetyCheck(input: FetchInput, init: RequestInitLike
     if (body.safety_check?.level === level) return;
     body.safety_check = { level };
   }
-  const headers = new Headers(init.headers);
-  headers.delete('content-length');
-  return { ...init, headers, body: JSON.stringify(body) };
+  return true;
 }
 
 /**
@@ -384,12 +417,11 @@ export function withDeepSeekSafetyCheck(input: FetchInput, init: RequestInitLike
  */
 function switchOfficialMessagesRequest(
   input: FetchInput, init: RequestInitLike, url: URL, detected: ProtocolObservation,
-  registries: readonly SessionRegistry[],
-): DeepSeekPrefixRewrite | null {
+  registries: readonly SessionRegistry[], body: JsonObject | null | undefined,
+): PendingRewrite | null {
   const sessionId = detected.sessionId;
   if (!sessionId || !officialMessagesUrl(url)) return null;
   if (!sessionArmedForChat(registries, sessionId)) return null;
-  const body = jsonBody(init);
   if (!body || !Array.isArray(body.messages)) return null;
   const translated = messagesRequestToChat(body);
   const chat = translated.body;
@@ -431,7 +463,7 @@ function switchOfficialMessagesRequest(
   const upstreamModel = typeof finalBody.model === 'string' ? finalBody.model : undefined;
   return {
     input: target.toString(),
-    init: { ...init, headers: messagesRequestHeadersToChat(init.headers), body: JSON.stringify(finalBody) },
+    init: { ...init, headers: messagesRequestHeadersToChat(init.headers) }, outgoing: finalBody,
     changed: true,
     mode: 'switch',
     protocol: 'chat-completions',
@@ -548,10 +580,11 @@ function createWrapper(host: BridgeHost): FetchLike {
       const observation = observeProtocolRequest(normalized.input, normalized.init, observer, detectOpts);
       if (observation) seen.push({ observer, observation });
     }
-    const rewritten = rewriteDeepSeekPrefixFetch(normalized.input, normalized.init, registries, {
+    const safetyLevel = activeSafetyCheck();
+    const { rewrite: rewritten, body } = prepareFetch(normalized.input, normalized.init ?? {}, registries, {
       reroute: host.reroute,
       ...(scopedSessionId ? { sessionId: scopedSessionId } : {}),
-    });
+    }, safetyLevel);
     if (rewritten.protocol === 'chat-completions' || rewritten.protocol === 'messages') {
       reportConvertedResponse(Boolean(rewritten.responseTransform) || rewritten.translateResponseTo === 'messages');
     }
@@ -577,21 +610,18 @@ function createWrapper(host: BridgeHost): FetchLike {
     }
     // Observation always sees the readable shape. The transport keeps the caller's own objects
     // unless the normalization had to consume them.
-    const safetyLevel = activeSafetyCheck();
-    const safetyInit = withDeepSeekSafetyCheck(rewritten.input, rewritten.init, safetyLevel);
-    const captured = captureOutgoingRequest(rewritten.input, safetyInit ?? rewritten.init);
+    const captured = captureOutgoingRequest(rewritten.input, rewritten.init);
     let response: FetchResponse;
     try {
-      const forwardNormalized = !!safetyInit || rewritten.changed || normalized.rebuilt;
+      const forwardNormalized = rewritten.changed || normalized.rebuilt;
       const forwardedInput = forwardNormalized ? rewritten.input : input;
-      const forwardedInit = forwardNormalized ? safetyInit ?? rewritten.init : init;
+      const forwardedInit = forwardNormalized ? rewritten.init : init;
       response = await Reflect.apply(host.original, this, [forwardedInput, withUserAgentHeader(forwardedInput, forwardedInit)]) as FetchResponse;
       captured?.(`HTTP ${response.status}`);
     } catch (error) { captured?.('传输失败'); throw error; }
     let out = rewritten.responseTransform ?
       await transformToolCallResponse(response, rewritten.responseTransform) : response;
     if (rewritten.mode !== 'none' && rewritten.protocol === 'chat-completions' && safetyLevel !== 'high') {
-      const body = jsonBody(safetyInit ?? rewritten.init);
       if (body?.stream !== false && body?.safety_check?.level !== 'high') out = preservePartialChatResponse(out);
     }
     if (rewritten.bufferedResponseProtocol) out = await bufferedResponseToSse(out, rewritten.bufferedResponseProtocol);

@@ -225,6 +225,24 @@ test('compilePreset rewrites a request copy only when the switch is on', () => {
   assert.equal(history[0].content[0].text, 'Hello world');
 });
 
+test('inactive rules and out-of-window history do not consume the worker budget', () => {
+  const history = [
+    { id: 'old', role: 'user', content: [{ type: 'text', text: 'foo'.repeat(180000) }] },
+    { id: 'recent', role: 'user', content: [{ type: 'text', text: 'foo' }] },
+  ];
+  const scripts = [
+    ...Array.from({ length: 201 }, () => rule({ disabled: true })),
+    rule({ promptOnly: false, markdownOnly: true }),
+    rule({ scriptName: 'first', maxDepth: 0 }),
+    rule({ scriptName: 'second', maxDepth: 0, findRegex: '/bar/g', replaceString: 'done' }),
+  ];
+  const compiled = compilePreset(presetWith(scripts), history, { seed: 's' });
+  assert.equal(compiled.messages.find(m => m.id === 'old').content[0].text, history[0].content[0].text);
+  assert.equal(compiled.messages.find(m => m.id === 'recent').content[0].text, 'done');
+  assert.deepEqual(compiled.promptRegex.applied, ['first', 'second']);
+  assert.equal(compiled.promptRegex.rules, scripts.length);
+});
+
 test('depth windows reach the right floors inside a compilation', () => {
   const history = [
     { id: 'u1', role: 'user', content: [{ type: 'text', text: 'older' }] },

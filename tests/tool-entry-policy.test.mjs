@@ -283,10 +283,10 @@ async function createHarness(seed) {
     assert.equal(statusCode, 200, payload?.error);
     return payload;
   };
-  const get = async sessionId => {
+  const get = async (sessionId, query = '') => {
     const req = Readable.from([]);
     req.method = 'GET';
-    req.url = '/preset-enhance/api?sessionId=' + encodeURIComponent(sessionId ?? '');
+    req.url = '/preset-enhance/api?sessionId=' + encodeURIComponent(sessionId ?? '') + query;
     req.headers = { host: 'localhost' };
     let statusCode, payload;
     await handler(req, { writeHead(code) { statusCode = code; }, end(value) { payload = JSON.parse(String(value)); } });
@@ -326,6 +326,21 @@ test('a disabled tool leaves the request, the guard rejects it, and run_code sur
     const state = await h.read();
     assert.equal(state.modeToolPolicies.standard[ENTRY], false);
     assert.equal(state.toolCatalogs.standard.some(tool => tool.name === ENTRY), true);
+  } finally { await h.cleanup(); }
+});
+
+test('connection refresh includes live settings but omits libraries and tool catalogs', async () => {
+  const h = await createHarness(seedStandard);
+  try {
+    const full = await h.get('s');
+    const light = await h.get('s', '&connectionOnly=1');
+    for (const field of ['revision', 'sessionMode', 'modeDefaultPresetId', 'connectionChoice', 'protocolNotes', 'stripHarnessHeaders', 'deepseekSafetyCheck']) {
+      assert.ok(Object.hasOwn(light, field), field);
+      assert.deepEqual(light[field], full[field]);
+    }
+    for (const field of ['presets', 'last', 'sPresetLibrary', 'toolCatalogs', 'toolPresets', 'mcpToolGroups']) {
+      assert.ok(!Object.hasOwn(light, field), field);
+    }
   } finally { await h.cleanup(); }
 });
 

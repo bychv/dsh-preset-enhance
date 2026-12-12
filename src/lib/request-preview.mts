@@ -108,17 +108,23 @@ export class RequestSnapshots {
 /** Kept separate from wire JSON; uncertain/mixed source messages stay visible. */
 export function previewMessages(body: Record<string, any>, origins: Origin[] = []): HostMessage[] {
   const messages: HostMessage[] = [];
-  const used = new Set<number>();
+  const byContent = new Map<string, Origin[]>();
+  for (let i = origins.length - 1; i >= 0; i--) {
+    const origin = origins[i];
+    const key = origin.role + ':' + origin.hash;
+    const matches = byContent.get(key);
+    if (matches) matches.push(origin);
+    else byContent.set(key, [origin]);
+  }
   if (body.system !== undefined) messages.push({ role: 'system', content: [{ type: 'text', text: typeof body.system === 'string' ? body.system : JSON.stringify(body.system, null, 2) }], previewHistory: false });
   const rows = Array.isArray(body.messages) ? body.messages : Array.isArray(body.input) ? body.input : [];
   for (const m of rows) {
     const content = typeof m.content === 'string' ? [{ type: 'text', text: m.content }] : Array.isArray(m.content) ? m.content : [{ type: 'text', text: JSON.stringify(m.content ?? '') }];
     const plain = content.filter((b: any) => b.type === 'text').map((b: any) => b.text ?? '').join('\n');
-    const found = origins.findIndex((o, i) => !used.has(i) && o.role === m.role && o.hash === hash(plain));
-    if (found >= 0) used.add(found);
+    const found = byContent.get(m.role + ':' + hash(plain))?.pop();
     const extra = Object.fromEntries(Object.entries(m).filter(([key]) => !['role', 'content', 'source', 'id'].includes(key)));
     messages.push({ ...m, role: m.role ?? 'unknown', content: [...content, ...(Object.keys(extra).length ? [{ type: 'wire-fields', text: JSON.stringify(extra, null, 2) }] : [])],
-      previewHistory: m.previewHistory === true || (m.source?.kind === 'user' || m.source?.kind === 'tool') || (found >= 0 && origins[found].history) });
+      previewHistory: m.previewHistory === true || (m.source?.kind === 'user' || m.source?.kind === 'tool') || found?.history === true });
   }
   return messages;
 }
