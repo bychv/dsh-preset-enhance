@@ -378,12 +378,14 @@ const chatConnection = () => {
   }
 
   async function* injectStream(options: StreamOptions, next: () => AsyncIterable<unknown>, onDispatch: () => void) {
-    const dispatch = (source: () => AsyncIterable<unknown>, onConverted?: (converted: boolean) => void) => withRequestOptions(
+    const dispatch = (source: () => AsyncIterable<unknown>, onConverted?: (converted: boolean) => void,
+      registry?: import('./lib/deepseek-beta.mjs').SessionRegistry) => withRequestOptions(
       config.requestUserAgent,
       deepseekSafetyCheck,
       source,
       {
         stripHarnessHeaders,
+        registry: registry ?? null,
         ...(typeof options.sessionId === 'string' && options.sessionId ? { sessionId: options.sessionId } : {}),
         ...(onConverted ? { onConverted } : {}),
       },
@@ -614,12 +616,13 @@ const chatConnection = () => {
       toolCalls: requestState.prefixToolCalls === true,
       removeNonOfficialTools: requestState.prefixNonOfficialRemoveTools !== false,
       extractOutput: requestState.prefixOutputExtraction === true,
-    }) : () => {};
+    }) : undefined;
     routed.add(request);
     try {
       onDispatch();
       let convertedByBridge = false;
-      const source = dispatch(() => ctx.llm.stream(request), converted => { convertedByBridge = converted; });
+      const source = dispatch(() => ctx.llm.stream(request), converted => { convertedByBridge = converted; },
+        releaseBeta?.registry);
       const content = consumeSPresetStream(source, spreset, {
         provider: { source: request.provider, model: request.model },
         stream: requestSettings?.stream !== false,
@@ -629,7 +632,7 @@ const chatConnection = () => {
         warnings: [...compiled.warnings, ...(context?.warnings ?? [])],
         promptRegex: compiled.promptRegex,
       } : undefined);
-    } finally { releaseBeta(); routed.delete(request); }
+    } finally { releaseBeta?.(); routed.delete(request); }
   }
 
   ctx.on('llm/stream', async function* (options: StreamOptions, next: () => AsyncIterable<unknown>) {

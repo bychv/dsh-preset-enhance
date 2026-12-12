@@ -645,6 +645,13 @@ export function transformToolCallJson(data: JsonObject, metadata: ResponseTransf
 }
 
 class ChoiceState {
+  private readonly native = new Map<number, ParsedToolCall>();
+
+  private recovered(calls: ParsedToolCall[]) {
+    const native = [...this.native.values()];
+    const start = Math.max(-1, ...this.native.keys()) + 1;
+    return mergeToolCalls(native, calls).slice(native.length).map((call, offset) => ({ ...call, index: start + offset }));
+  }
   declare index: number;
   declare metadata: ResponseTransformMetadata;
   declare started: boolean;
@@ -679,6 +686,18 @@ class ChoiceState {
       return { ...result, delta: delta.refusal == null ? {} : { refusal: delta.refusal } };
     }
     const final = forceFinal || choice.finish_reason != null;
+    if (Array.isArray(delta.tool_calls)) {
+      for (const part of delta.tool_calls) {
+        const index = part.index ?? 0;
+        const prior = this.native.get(index);
+        this.native.set(index, {
+          ...prior, ...part, function: {
+            ...prior?.function, ...part.function,
+            arguments: (prior?.function.arguments ?? '') + (part.function?.arguments ?? ''),
+          },
+        });
+      }
+    }
     const nativeReasoning = typeof delta.reasoning_content === 'string' && delta.reasoning_content.length > 0;
     let extractedReasoning = '';
     if (nativeReasoning && this.extractor) {
@@ -752,10 +771,10 @@ class ChoiceState {
       this.reasoningToolCalls = mergeToolCalls(this.reasoningToolCalls, parsedReasoning.toolCalls);
       const parsed = this.parser.finish();
       visible += parsed.content;
-      const captured = mergeToolCalls(this.reasoningToolCalls, parsed.toolCalls);
-      if (captured.length > 0) {
-        delta.tool_calls = captured.map((call, index) => ({ index, ...call }));
-        if (acceptsToolFinish(choice.finish_reason)) result.finish_reason = 'tool_calls';
+      const captured = this.recovered(mergeToolCalls(this.reasoningToolCalls, parsed.toolCalls));
+      if (captured.length > 0 && acceptsToolFinish(choice.finish_reason)) {
+        delta.tool_calls = [...(delta.tool_calls ?? []), ...captured];
+        result.finish_reason = 'tool_calls';
       }
       this.finished = true;
     }
@@ -795,7 +814,7 @@ class ChoiceState {
     return {
       content: visible,
       reasoning,
-      toolCalls: mergeToolCalls(parsedReasoning.toolCalls, parsedBody.toolCalls),
+      toolCalls: this.recovered(mergeToolCalls(parsedReasoning.toolCalls, parsedBody.toolCalls)),
     };
   }
 }
@@ -862,7 +881,7 @@ function createSseTransform(metadata: ResponseTransformMetadata): TransformStrea
       return;
     }
     const choices = chunk.choices.map((choice: any) => {
-      if (!choice || typeof choice !== 'object' || !choice.delta || typeof choice.delta !== 'object') return choice;
+      if (!choice || typeof choice !== 'object' || (choice.delta == null && choice.finish_reason == null)) return choice;
       const index = choice.index ?? 0;
       let state = states.get(index);
       if (!state) {

@@ -4,7 +4,7 @@ import { emulateToolCallRequest, transformToolCallResponse } from './toolcall-pr
 import type { JsonObject, ResponseTransformMetadata } from './toolcall-prefill.mjs';
 import { classifyProtocolPath, detectProtocol, observeProtocolRequest, protocolCapability } from './protocol.mjs';
 import { captureOutgoingRequest } from './request-preview.mjs';
-import { activeSafetyCheck, activeSessionId, reportConvertedResponse, withUserAgentHeader } from './request-options.mjs';
+import { activeRegistry, activeSafetyCheck, activeSessionId, reportConvertedResponse, withUserAgentHeader } from './request-options.mjs';
 import type { LlmProtocol, ProtocolObservation, ProtocolObserver } from './protocol.mjs';
 import { messagesRequestHeadersToChat, messagesRequestToChat, translateChatResponse } from './messages-translate.mjs';
 import type { PluginContext } from '../host-types.mjs';
@@ -230,12 +230,15 @@ export function rewriteDeepSeekPrefixFetch(
   if (!sessionId || (rewritten.protocol !== 'chat-completions' && rewritten.protocol !== 'messages')) return rewritten;
   const body = jsonBody(rewritten.init);
   if (!body) return rewritten;
-  const last = Array.isArray(body.messages) ? body.messages.at(-1) : undefined;
-  const matching = typeof last?.content === 'string' ? activeEntry(registries, sessionId, last.content) : null;
+  const original = rewritten.changed ? jsonBody(init) : body;
+  const last = Array.isArray(original?.messages) ? original.messages.at(-1) : undefined;
+  const matching = last?.role === 'assistant' && typeof last.content === 'string' && !last.tool_calls?.length
+    ? activeEntry(registries, sessionId, last.content) : null;
   let settings: BridgeRegistryEntry | undefined = matching ?? undefined;
   if (!settings) for (const registry of registries) {
     const texts = registry.get(sessionId);
-    const entry = texts?.get('') ?? [...texts?.values() ?? []].find(e => typeof e === 'object' && (e.stream !== undefined || e.maxTokens !== undefined));
+    const entry = texts?.get('') ?? (rewritten.translateResponseTo === 'messages' && rewritten.mode !== 'none'
+      ? [...texts?.values() ?? []].find(e => typeof e === 'object' && e.mode === 'chat-completions') : undefined);
     if (entryCount(entry) > 0) { settings = entry; break; }
   }
   if (!settings || typeof settings !== 'object') return rewritten;
@@ -288,6 +291,7 @@ function rewritePrefixFetch(
   if (!last || last.role !== 'assistant' || typeof last.content !== 'string') {
     return untouched;
   }
+  if (!last.content || last.tool_calls?.length) return untouched;
   const entry = activeEntry(registries, sessionId, last.content);
   if (!entry) return untouched;
   const thinkingEnabled = body.thinking?.type !== 'disabled';
@@ -397,7 +401,7 @@ function switchOfficialMessagesRequest(
   // only to the plugin's own trailing assistant prefill, exactly as on the
   // chat/completions path. An ordinary injected request whose preset has no
   // prefill is rerouted and translated only, so native tools keep working.
-  const entry = matched && entryMode(matched) === 'chat-completions' && last?.role === 'assistant' ? matched : null;
+  const entry = matched && entryMode(matched) === 'chat-completions' && last?.role === 'assistant' && !last.tool_calls?.length ? matched : null;
   let finalBody: JsonObject = { ...chat, messages };
   let responseTransform: ResponseTransformMetadata | undefined;
   if (entry) {
@@ -533,7 +537,8 @@ async function readableBodyText(body: unknown): Promise<string | null> {
 
 function createWrapper(host: BridgeHost): FetchLike {
   return async function (this: unknown, input: FetchInput, init?: FetchInit): Promise<FetchResponse> {
-    const registries = [...host.registries];
+    const scoped = activeRegistry();
+    const registries = scoped === undefined ? [...host.registries] : scoped ? [scoped] : [];
     const observers = [...host.observers];
     const seen: Array<{ observer: ProtocolObserver; observation: ProtocolObservation }> = [];
     const normalized = await materializeRequest(input, init);
@@ -631,6 +636,7 @@ function acquireHost(): BridgeHost | null {
 
 /** A release handle: call it to release, and read `applied`/`reason` to know whether it armed. */
 export interface DeepSeekBridgeActivation {
+  readonly registry?: SessionRegistry;
   (): void;
   /** True when this activation is registered on the shared bridge. */
   readonly applied: boolean;
@@ -722,6 +728,7 @@ export function installDeepSeekBetaBridge(
     host = null;
   }
   const registry: ActivationRegistry = new Map();
+  const pending = new Set<ActivationEntry>();
   host?.registries.add(registry);
   if (options.reroute === true && host) host.reroute = true;
   const observer = options.observer;
@@ -737,21 +744,16 @@ export function installDeepSeekBetaBridge(
     if (bridgeStore()[BRIDGE] === host) delete bridgeStore()[BRIDGE];
   };
 
-  const releaseOne = (sessionId: string, content: string): void => {
+  const releaseOne = (sessionId: string, content: string, released: ActivationEntry): void => {
     const texts = registry.get(sessionId);
     if (!texts) return;
-    const entry = texts.get(content);
-    const count = entryCount(entry);
-    if (count <= 1) texts.delete(content);
-    else if (entry && typeof entry === 'object') texts.set(content, {
-      ...entry,
-      count: count - 1,
-      fillMissingReasoning: entry.fillMissingReasoning !== false,
-      toolCalls: entry.toolCalls === true,
-      removeNonOfficialTools: entry.removeNonOfficialTools !== false,
-      extractOutput: entry.extractOutput === true,
-      mode: entryMode(entry),
-    });
+    pending.delete(released);
+    if (texts.get(content) === released) {
+      let prior = previous.get(released);
+      while (prior && !pending.has(prior)) prior = previous.get(prior);
+      if (prior) texts.set(content, prior);
+      else texts.delete(content);
+    }
     if (texts.size === 0) registry.delete(sessionId);
     if (disposed && activations === 0) {
       host?.registries.delete(registry);
@@ -759,6 +761,7 @@ export function installDeepSeekBetaBridge(
     }
   };
 
+  const previous = new WeakMap<ActivationEntry, ActivationEntry>();
   const controller: DeepSeekBetaBridgeController = {
     activate(sessionId, content, activationOptions = {}) {
       if (disposed) return activation(false, BRIDGE_DISPOSED_REASON, () => {});
@@ -766,8 +769,8 @@ export function installDeepSeekBetaBridge(
       if (!sessionId || typeof content !== 'string') return activation(false, BRIDGE_INPUT_REASON, () => {});
       let texts = registry.get(sessionId);
       if (!texts) { texts = new Map(); registry.set(sessionId, texts); }
-      texts.set(content, {
-        count: entryCount(texts.get(content)) + 1,
+      const entry: ActivationEntry = {
+        count: 1,
         ...(activationOptions.maxTokens === undefined ? {} : { maxTokens: activationOptions.maxTokens }),
         ...(activationOptions.stream === undefined ? {} : { stream: activationOptions.stream }),
         ...(activationOptions.target ? { target: activationOptions.target } : {}),
@@ -776,15 +779,22 @@ export function installDeepSeekBetaBridge(
         removeNonOfficialTools: activationOptions.removeNonOfficialTools !== false,
         extractOutput: activationOptions.extractOutput === true,
         mode: activationOptions.mode === 'chat-completions' ? 'chat-completions' : 'messages',
-      });
+      };
+      const prior = texts.get(content);
+      if (prior) previous.set(entry, prior);
+      pending.add(entry);
+      texts.set(content, entry);
+      const scoped: ActivationRegistry = new Map([[sessionId, new Map([[content, entry]])]]);
       activations += 1;
       let active = true;
-      return activation(true, '', () => {
+      const release = activation(true, '', () => {
         if (!active) return;
         active = false;
         activations -= 1;
-        releaseOne(sessionId, content);
+        scoped.clear();
+        releaseOne(sessionId, content, entry);
       });
+      return Object.assign(release, { registry: scoped });
     },
     dispose() {
       if (disposed) return;

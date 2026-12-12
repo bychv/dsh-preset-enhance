@@ -98,6 +98,21 @@ async function collect(iterable) {
   return chunks;
 }
 
+test('in-band errors stop Chat before tools close regardless of review setting', async () => {
+  const failure = { error: { type: 'invalid_request_error', message: 'fixture failure' } };
+  const call = { choices: [{ delta: { tool_calls: [{ index: 0, id: 't', function: { name: 'probe', arguments: '{}' } }] }, finish_reason: 'tool_calls' }] };
+  for (const level of ['omit', 'high']) {
+    for (const frames of [[call, failure], [failure, call], [textChunk('partial'), failure]]) {
+      const { adapter } = makeAdapter(sseResponse([...frames, '[DONE]']));
+      const seen = [];
+      await assert.rejects(async () => {
+        for await (const event of withRequestOptions(undefined, level, () => adapter.stream(baseOptions()))) seen.push(event);
+      }, { code: 'INVALID_REQUEST' });
+      assert.ok(!seen.some(e => e.type === 'block-end' || e.type === 'finish'));
+    }
+  }
+});
+
 test('plugin Chat connection defaults to the official Chat root, never the Messages base', () => {
   const connection = resolveChatConnection();
   assert.equal(connection.baseURL, 'https://api.deepseek.com');
@@ -356,7 +371,7 @@ test('a recovered DSML EOF completes through the real Chat adapter but incomplet
     }] }, ...ending === 'error' ? [{ error: { message: 'upstream failed' } }] : []];
     const { adapter } = makeAdapter(() => transformToolCallResponse(sseResponse(payloads), { extractOutput: true }));
     if (ending === 'error' || ending === 'incomplete') {
-      await assert.rejects(collect(adapter.stream(baseOptions())), error => error.code === 'STREAM_CLOSED');
+      await assert.rejects(collect(adapter.stream(baseOptions())), { code: ending === 'error' ? 'PROVIDER_ERROR' : 'STREAM_CLOSED' });
     } else {
       const chunks = await collect(adapter.stream(baseOptions()));
       assert.equal(chunks.at(-1).reason.kind, 'tool-calls', ending);

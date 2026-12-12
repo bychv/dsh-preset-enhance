@@ -82,5 +82,5 @@ export interface WireDelta {
   tool_calls?: WireToolCallDelta[];
 }
 export interface WireChoice { delta?: WireDelta; finish_reason?: string | null }
-export interface WireChunk { choices?: WireChoice[]; usage?: WireUsage | null }
+export interface WireChunk extends WireError { choices?: WireChoice[]; usage?: WireUsage | null }
 export interface WireError { error?: { message?: string; type?: string; code?: string } }

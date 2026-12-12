@@ -75,6 +75,26 @@ function editor(storage = new Map(), fetch = async () => { throw new Error('offl
   return { ...context.editor, get, storage };
 }
 
+test('pending forced prefill survives reload and refreshes the saved warning', async () => {
+  const writes = [];
+  const ui = editor(new Map(), async (_, init) => {
+    const body = init.body && JSON.parse(init.body);
+    if (body?.action === 'save-deepseek-beta') writes.push(body.forcePrefill);
+    return { ok: true, json: async () => ({ revision: 2, presets: [], binding: { presetId: 'A' },
+      forcePrefill: body?.forcePrefill ?? false, assistantPrefix: { active: false } }) };
+  });
+  ui.selectionSetup();
+  ui.protocol('chat-completions');
+  const field = ui.get('force-prefill');
+  field.checked = true;
+  field.onchange();
+  await ui.reloadSelection();
+  await ui.saveGlobal();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(writes, [true]);
+  assert.match(ui.get('prefill-warning-text').textContent, /强制预填充/);
+});
+
 test('global autosave defaults on but preserves an explicit off preference', () => {
   assert.equal(editor().get('preset-auto-save').checked, true);
   assert.equal(editor(new Map([['dsh-preset-enhance.preset-auto-save', '0']])).get('preset-auto-save').checked, false);

@@ -442,6 +442,29 @@ async function streamResult(frames, metadata) {
   };
 }
 
+test('absent/null terminal deltas cannot promote failure to a successful call', async () => {
+  const first = sseFrame({ choices: [{ delta: { content: dsmlWrap(dsmlInvoke('probe', [])) } }] });
+  for (const finish_reason of ['length', 'error', 'content_filter']) {
+    for (const delta of [null, undefined, {}]) {
+      const result = await streamResult([first, sseFrame({ choices: [{ finish_reason, delta }] }), 'data: [DONE]\n\n'], {});
+      assert.deepEqual(result.choices.map(c => c.finish_reason).filter(Boolean), [finish_reason]);
+      assert.equal(result.calls.length, 0);
+    }
+  }
+});
+
+test('mixed native and recovered calls preserve identities and deduplicate echoes', async () => {
+  const native = { tool_calls: [{ index: 0, id: 'n', type: 'function', function: { name: 'native', arguments: '{}' } }] };
+  const content = dsmlWrap(dsmlInvoke('native', []) + dsmlInvoke('probe', [['x','a']]));
+  for (const parts of [[{ ...native, content }], [native, { content }]]) {
+    for (const eof of [false, true]) {
+      const result = await streamResult(parts.map((delta,i) => sseFrame({ choices: [{ delta, finish_reason: !eof && i === parts.length - 1 ? 'stop' : null }] })), {});
+      assert.deepEqual(result.calls.map(c => [c.index, c.function.name]), [[0, 'native'], [1, 'probe']]);
+      assert.equal(result.calls[0].id, 'n');
+    }
+  }
+});
+
 test('extracted thinking tool calls in the final content delta match non-stream recovery', async () => {
   const content = '<thinking>Fictional plan. ' + dsmlWrap(dsmlInvoke('noop', [])) + '</thinking><content></content>';
   const expected = transformToolCallJson({ choices: [{ index: 0,

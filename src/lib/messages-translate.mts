@@ -416,6 +416,7 @@ export function mapChatFinishReason(reason: unknown): AnthropicStopReason {
   if (reason === 'tool_calls') return 'tool_use';
   if (reason === 'content_filter') return 'refusal';
   if (reason === 'stop_sequence') return 'stop_sequence';
+  if (reason != null && reason !== 'stop') throw new Error('Chat completion failed: ' + String(reason));
   return 'end_turn';
 }
 
@@ -510,6 +511,7 @@ export class ChatToMessagesStream {
       const raw = this.buffer.slice(0, match.index);
       this.buffer = this.buffer.slice(match.index + match[0].length);
       out += this.handleFrame(raw);
+      if (this.done) break;
     }
     return out;
   }
@@ -522,7 +524,7 @@ export class ChatToMessagesStream {
       this.buffer = '';
       const frame = this.handleFrame(raw);
       if (this.done) return frame;
-      return frame + this.closeWithoutTerminal();
+      return frame + (this.reason !== null ? this.finalize() : this.closeWithoutTerminal());
     }
     if (this.reason !== null) return this.finalize();
     return this.closeWithoutTerminal();
@@ -582,8 +584,14 @@ export class ChatToMessagesStream {
     const choice = Array.isArray(chunk.choices) && isObject(chunk.choices[0]) ? chunk.choices[0] : undefined;
     if (choice) {
       const delta = isObject(choice.delta) ? choice.delta : {};
+      if (typeof choice.finish_reason === 'string') {
+        try { this.reason = mapChatFinishReason(choice.finish_reason); }
+        catch {
+          this.done = true;
+          return this.frame('error', { type: 'error', error: { type: 'api_error', message: 'Chat completion failed: ' + choice.finish_reason } });
+        }
+      }
       out += this.consumeDelta(delta);
-      if (typeof choice.finish_reason === 'string') this.reason = mapChatFinishReason(choice.finish_reason);
     }
     if (isObject(chunk.usage)) applyUsage(this.usage, chunk.usage);
     return out;

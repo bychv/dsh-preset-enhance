@@ -353,8 +353,9 @@ export async function apply(ctx, config = {}) {
         ctx.effect(() => register(presetCommand(store)), 'preset-enhance: /preset');
     }
     async function* injectStream(options, next, onDispatch) {
-        const dispatch = (source, onConverted) => withRequestOptions(config.requestUserAgent, deepseekSafetyCheck, source, {
+        const dispatch = (source, onConverted, registry) => withRequestOptions(config.requestUserAgent, deepseekSafetyCheck, source, {
             stripHarnessHeaders,
+            registry: registry ?? null,
             ...(typeof options.sessionId === 'string' && options.sessionId ? { sessionId: options.sessionId } : {}),
             ...(onConverted ? { onConverted } : {}),
         });
@@ -595,12 +596,12 @@ export async function apply(ctx, config = {}) {
             toolCalls: requestState.prefixToolCalls === true,
             removeNonOfficialTools: requestState.prefixNonOfficialRemoveTools !== false,
             extractOutput: requestState.prefixOutputExtraction === true,
-        }) : () => { };
+        }) : undefined;
         routed.add(request);
         try {
             onDispatch();
             let convertedByBridge = false;
-            const source = dispatch(() => ctx.llm.stream(request), converted => { convertedByBridge = converted; });
+            const source = dispatch(() => ctx.llm.stream(request), converted => { convertedByBridge = converted; }, releaseBeta?.registry);
             const content = consumeSPresetStream(source, spreset, {
                 provider: { source: request.provider, model: request.model },
                 stream: requestSettings?.stream !== false,
@@ -612,7 +613,7 @@ export async function apply(ctx, config = {}) {
             } : undefined);
         }
         finally {
-            releaseBeta();
+            releaseBeta?.();
             routed.delete(request);
         }
     }

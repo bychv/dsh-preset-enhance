@@ -89,6 +89,11 @@ export async function* translate(payloads: AsyncIterable<string>): AsyncGenerato
     let chunk: WireChunk;
     try { chunk = JSON.parse(payload) as WireChunk; }
     catch { throw new LlmError('malformed SSE payload: ' + payload.slice(0, 120), 'MALFORMED_RESPONSE'); }
+    if (chunk?.error != null) {
+      const failure = chunk.error;
+      const message = typeof failure?.message === 'string' ? failure.message : 'DeepSeek stream error';
+      throw new LlmError(message, failure?.type === 'invalid_request_error' ? 'INVALID_REQUEST' : 'PROVIDER_ERROR');
+    }
     for (const choice of chunk.choices ?? []) {
       const delta = choice.delta;
       const reasoning = delta?.reasoning_content;

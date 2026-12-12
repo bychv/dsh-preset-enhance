@@ -18,6 +18,21 @@ import { MESSAGES_BASE_URL, MESSAGES_PROTOCOL_REASON, SESSION_ID_HEADER, createP
 const FETCH_BRIDGE = Symbol.for('dsh-preset-enhance.deepseek-beta-fetch-bridge');
 const harness = { effect: fn => fn() };
 
+test('unterminated final SSE frame honors success, truncation and provider failures', () => {
+  for (const reason of ['stop', 'length', 'error', 'insufficient_system_resource']) {
+    const stream = new ChatToMessagesStream();
+    const result = stream.push('data: ' + JSON.stringify({ choices: [{ delta: { content: 'test' }, finish_reason: reason }] })) + stream.finish();
+    if (reason === 'stop' || reason === 'length') {
+      assert.match(result, /event: message_stop/);
+      assert.ok(result.includes(reason === 'length' ? 'max_tokens' : 'end_turn'));
+    } else {
+      assert.match(result, /event: error/);
+      assert.doesNotMatch(result, /event: message_stop/);
+      assert.throws(() => mapChatFinishReason(reason));
+    }
+  }
+});
+
 /** Earlier tests may leave the shared fetch wrapper installed; restore the real fetch. */
 function resetFetchBridge() {
   const host = globalThis[FETCH_BRIDGE];

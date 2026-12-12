@@ -4,6 +4,40 @@ import { rewriteDeepSeekPrefixFetch, installDeepSeekBetaBridge } from '../lib/de
 import { bufferedResponseToSse } from '../lib/buffered-response.mjs';
 import { translate } from '../vendor/deepseek-chat/translate.mjs';
 import { parseSse } from '../vendor/deepseek-chat/sse.mjs';
+import { withRequestOptions } from '../lib/request-options.mjs';
+
+test('overlapping identical prefixes keep independent settings, including on retry', async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch = async (_, init) => Response.json(JSON.parse(init.body));
+  const bridge = installDeepSeekBetaBridge({}, { managedLifecycle: true });
+  const first = bridge.activate('s', 'same', { target: 'reasoning', maxTokens: 33 });
+  const second = bridge.activate('s', 'same', { target: 'content', maxTokens: 77 });
+  async function read(registry) {
+    const body = JSON.stringify({ messages: [{ role: 'assistant', content: 'same' }] });
+    const stream = withRequestOptions(undefined, 'omit', async function* () {
+      yield await (await fetch('https://api.deepseek.com/chat/completions', { method: 'POST', body })).json();
+    }, { sessionId: 's', registry });
+    const [result] = await Array.fromAsync(stream);
+    return [result.max_tokens, result.messages.at(-1).content];
+  }
+  try {
+    assert.deepEqual(await Promise.all([read(first.registry), read(second.registry), read(null)]), [[33, ''], [77, 'same'], [undefined, 'same']]);
+    second();
+    assert.deepEqual(await read(first.registry), [33, '']);
+    assert.deepEqual(await read(undefined), [33, '']);
+  } finally { first(); second(); bridge.dispose(); globalThis.fetch = original; }
+});
+
+test('a settings-only activation cannot turn empty assistant history into prefill', () => {
+  for (const tool_calls of [undefined, [{ id: 't', type: 'function', function: { name: 'probe', arguments: '{}' } }]]) {
+    const body = { messages: [{ role: 'assistant', content: '', reasoning_content: 'original', tool_calls }], tools };
+    const result = rewriteDeepSeekPrefixFetch('https://api.deepseek.com/chat/completions', { headers, body: JSON.stringify(body) }, registry({ target: 'reasoning' }));
+    const wire = JSON.parse(result.init.body);
+    assert.deepEqual(wire.messages, JSON.parse(JSON.stringify(body.messages)));
+    assert.deepEqual(wire.tools, tools);
+    assert.equal(wire.stream, false);
+  }
+});
 
 const headers = { 'x-deepseek-harness-session-id': 's' };
 const registry = entry => [new Map([['s', new Map([['', { count: 1, stream: false, maxTokens: 1000000, ...entry }]])]])];

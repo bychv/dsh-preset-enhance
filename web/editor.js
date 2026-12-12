@@ -255,23 +255,28 @@ async function reload(id) {
   renderProtocolNotice();
   renderPresetLibrary();
   const binding = state.binding ?? {};
-  $('enabled').checked = binding.enabled === true;
-  $('user').value = binding.values?.user ?? 'User';
-  $('char').value = binding.values?.char ?? 'Assistant';
-  $('markers').value = JSON.stringify(binding.markers ?? {}, null, 2);
-  validateMarkersInput();
+  if (!bindingDirty) {
+    $('enabled').checked = binding.enabled === true;
+    $('user').value = binding.values?.user ?? 'User';
+    $('char').value = binding.values?.char ?? 'Assistant';
+    $('markers').value = JSON.stringify(binding.markers ?? {}, null, 2);
+    validateMarkersInput();
+  }
   renderSafetyCheck();
   renderStripHarnessHeaders();
-  $('deepseek-beta-prefix').checked = state.deepseekBetaPrefix === true;
-  $('force-prefill').checked = state.forcePrefill === true;
-  $('prefix-tool-calls').checked = state.prefixToolCalls === true;
-  $('prefix-output-extraction').checked = state.prefixOutputExtraction === true;
-  $('prefix-nonofficial-remove-tools').checked = state.prefixNonOfficialRemoveTools !== false;
-  $('post-tool-prefix-mode').value = state.postToolPrefixMode ?? 'inherit';
-  $('post-tool-prefix-text').value = state.postToolPrefixText ?? '';
+  if (!prefillSettingsDirty) {
+    $('deepseek-beta-prefix').checked = state.deepseekBetaPrefix === true;
+    $('force-prefill').checked = state.forcePrefill === true;
+    $('prefix-tool-calls').checked = state.prefixToolCalls === true;
+    $('prefix-output-extraction').checked = state.prefixOutputExtraction === true;
+    $('prefix-nonofficial-remove-tools').checked = state.prefixNonOfficialRemoveTools !== false;
+    $('post-tool-prefix-mode').value = state.postToolPrefixMode ?? 'inherit';
+    $('post-tool-prefix-text').value = state.postToolPrefixText ?? '';
+  }
   renderConnectionChoice();
   syncPrefixToolControls();
-  renderAutoModes();
+  if (!autoModesDirty) renderAutoModes();
+  else { renderModeDefault(); renderOriginPresets(); }
   syncDraftsWithState();
   renderToolModes(previousToolMode);
   loadDraft(id ?? (binding.presetId || ((sessionId || inputModeId) && state.modeDefaultPresetId) || state.selectedPresetId) ?? '');
@@ -926,12 +931,16 @@ async function persistPrefillSettingsDraft() {
   const result = await configWrite(payload);
   acceptRevision(result);
   state.deepseekBetaPrefix = result.enabled === true;
+  state.forcePrefill = result.forcePrefill ?? payload.forcePrefill;
   state.prefixToolCalls = result.toolCalls === true;
   state.prefixOutputExtraction = result.extractOutput === true;
   state.prefixNonOfficialRemoveTools = result.removeNonOfficialTools !== false;
   state.postToolPrefixMode = payload.postToolPrefixMode;
   state.postToolPrefixText = payload.postToolPrefixText;
-  if (prefillSettingsVersion === version) prefillSettingsDirty = false;
+  if (prefillSettingsVersion === version) {
+    prefillSettingsDirty = false;
+    void refreshPrefillWarning();
+  }
   else scheduleGlobalConfigAutoSave();
   return true;
 }
@@ -2762,11 +2771,13 @@ $('mode-default').onclick = guard(async () => {
 $('bind').disabled = !sessionId;
 $('bind').onclick = guard(async () => {
   if (!(await presetDraftReady())) return;
+  const version = bindingVersion;
   await api({
     action: 'bind',
     sessionId,
     binding: { enabled: $('enabled').checked, presetId: selectedId, ...options() },
   });
+  if (bindingVersion === version) bindingDirty = false;
   await reload(selectedId);
   status('会话设置已应用，下一次请求生效');
 });
@@ -2798,17 +2809,19 @@ $('save-deepseek-beta').onclick = guard(async () => {
     const saved = await runPresetAutoSave();
     if (!saved?.ok) throw saved?.error ?? new Error('预设保存失败');
   }
+  const version = prefillSettingsVersion;
   const result = await api(prefillSettingsPayload());
   acceptRevision(result);
-  prefillSettingsDirty = false;
+  if (prefillSettingsVersion === version) prefillSettingsDirty = false;
   await reload(selectedId);
   status('预填充接口设置已保存');
 });
 $('save-auto-modes').onclick = guard(async () => {
+  const version = autoModesVersion;
   const modes = [...$('auto-mode-list').querySelectorAll('input[data-mode]:checked')].map(input => input.dataset.mode);
   const result = await api({ action: 'save-auto-modes', modes });
   acceptRevision(result);
-  autoModesDirty = false;
+  if (autoModesVersion === version) autoModesDirty = false;
   await reload(selectedId);
   status('自动启用模式列表已保存，仅影响之后新建的会话');
 });
@@ -3832,7 +3845,8 @@ syncSaveIndicators();
 $('tool-scope').querySelector('option[value="session"]').disabled = !sessionId;
 $('tool-scope').value = sessionId ? 'session' : 'mode';
 window.addEventListener('beforeunload', event => {
-  if (dirty || toolDraft.dirty || groupsDirty) {
+  if (dirty || toolDraft.dirty || groupsDirty || bindingDirty || prefillSettingsDirty ||
+      autoModesDirty || modeDefaultDrafts.size || anyOriginPresetDirty()) {
     event.preventDefault();
     event.returnValue = '';
   }

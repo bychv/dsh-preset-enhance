@@ -1,10 +1,12 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import type { SessionRegistry } from './deepseek-beta.mjs';
 import type { PluginConfig } from '../host-types.mjs';
 import type { DeepSeekSafetyCheckLevel } from './types.mjs';
 
 export const REQUEST_USER_AGENT_PATTERN = /^[\x20-\x7e]*$/u;
 
 type RequestScope = {
+  registry?: SessionRegistry | null | undefined;
   userAgent: string | undefined;
   safetyCheck: DeepSeekSafetyCheckLevel;
   stripHarnessHeaders: boolean;
@@ -13,6 +15,7 @@ type RequestScope = {
   active: boolean;
 };
 export interface ExtraRequestOptions {
+  registry?: SessionRegistry | null;
   stripHarnessHeaders?: boolean;
   sessionId?: string;
   onConverted?: (converted: boolean) => void;
@@ -38,6 +41,7 @@ export async function* withRequestOptions(
   if (raw !== undefined && !REQUEST_USER_AGENT_PATTERN.test(raw)) throw new Error('模型请求 User-Agent 只能包含可打印的 ASCII 字符');
   const userAgent = raw?.trim();
   const scope: RequestScope = {
+    registry: extra.registry,
     userAgent,
     safetyCheck,
     stripHarnessHeaders: extra.stripHarnessHeaders === true,
@@ -56,6 +60,11 @@ export async function* withRequestOptions(
     scope.active = false;
     await iterator.return?.();
   }
+}
+
+export function activeRegistry() {
+  const scope = context.getStore();
+  return scope?.active ? scope.registry : undefined;
 }
 
 export function activeSafetyCheck(): DeepSeekSafetyCheckLevel | undefined {
