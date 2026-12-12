@@ -22,11 +22,9 @@
 | RC 预览 `next` | `dsh plugin --profile web add dsh-preset-enhance@next` |
 | 实验版本 `alpha` | `dsh plugin --profile web add dsh-preset-enhance@alpha` |
 
-重新启动 `dsh web`，在侧边栏打开「预设工作台」。导入预设后，新建「预设模式」对话即可使用；已有会话用 `/preset on` 或 `/preset off` 控制注入。
-
-从 0.3.6-alpha.1 起沿用 **dsh-preset-enhance** 安装入口，由主包携带正文分包，同一插件页可分别启停。原有预设和配置保留，正文替换默认关闭，无需换装 bundle。本地构建与分包安装见[开发验证](docs/DEVELOPMENT.md)。
-
-当前源码导入分享文件时会恢复其中的**全局预填充设置**，工具配置仍需单独导入。预填充使用支持 Chat Completions 的连接，如 **DeepSeek-预设增强**；Messages 不支持预填充。
+- **初次使用**：重新启动 `dsh web`，在侧边栏打开「预设工作台」；导入预设后，新建「预设模式」对话即可使用，已有会话可用 `/preset on` 或 `/preset off` 控制注入。
+- **安装与升级**：从 `0.3.6-alpha.1` 起沿用 `dsh-preset-enhance` 安装入口，由主包携带正文分包，同一插件页可分别启停。原有预设和配置保留，正文替换默认关闭，无需换装 `bundle`。本地构建与分包安装见[开发验证](docs/DEVELOPMENT.md)。
+- **预填充与分享边界**：当前源码导入分享文件时会恢复其中的**全局预填充设置**，工具配置仍需单独导入。预填充需使用支持 Chat Completions 的连接（如 `DeepSeek-预设增强`）；`Messages` 不支持预填充。
 
 ## 文档
 

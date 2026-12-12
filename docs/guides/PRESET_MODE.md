@@ -20,9 +20,8 @@
 
 ### 预填充与显示替换
 
-预填充要求支持前缀续写的 Chat Completions 连接，可使用「DeepSeek-预设增强」并开启预填充自动兼容。预设编辑区选择前缀写入思考还是正文，默认思考；Messages 连接不支持该能力。工具调用兼容处理需按接口配置开启。
-
-正文正则属于可选显示包，只改变看到的正文，不改变会话原文、后续模型上下文或宿主导出。提示词正则则处理发送给模型的副本，两者分别开启。
+- **预填充**：要求支持前缀续写的 Chat Completions 连接，可使用「DeepSeek-预设增强」并开启预填充自动兼容。预设编辑区可选择前缀写入思考还是正文（默认思考）；`Messages` 连接不支持该能力。工具调用兼容处理需按接口配置开启。
+- **显示替换**：正文正则属于可选显示包，只改变看到的正文，不改变会话原文、后续模型上下文或宿主导出；提示词正则处理发送给模型的副本，两者分别开启。
 
 ## 如何使用
 
@@ -56,8 +55,7 @@
 
 ## 宿主展示范围
 
-当前宿主允许第三方模式提供 `description`，用于模式选择器和设置卡片的简介。官方「模式说明 / 如何使用」弹窗只接受内置的 standard、ptc、minimal、cordis 模式，尚无第三方指南注册入口，因此本文不宣称已接入该弹窗。
-
-核对来源为本机 alpha 槽位 DSH 源码中的 `packages/preset/agent-preset/src/index.ts`、`packages/client/ui-agent-preset/src/client/PresetGuideDialog.tsx` 和 `guide-locales.ts`。本插件的实际声明在 `src/index.mts`、`src/lib/modes.mts`；`agent-mode/preset.yml` 保留旧宿主声明的同文案。
+- **第三方描述支持**：当前宿主允许第三方模式提供 `description`，用于模式选择器和设置卡片简介；官方「模式说明 / 如何使用」弹窗只接受内置的 `standard`、`ptc`、`minimal`、`cordis` 模式，尚无第三方指南注册入口，因此本文不宣称已接入该弹窗。
+- **核对来源**：本机 alpha 槽位 DSH 源码中的 `packages/preset/agent-preset/src/index.ts`、`packages/client/ui-agent-preset/src/client/PresetGuideDialog.tsx` 和 `guide-locales.ts`；本插件的实际声明位于 `src/index.mts`、`src/lib/modes.mts`，`agent-mode/preset.yml` 保留旧宿主声明的同文案。
 
 详细配置见[工作台指南](WORKBENCH.md)，请求判读见[消息预览](REQUEST_PREVIEW.md)，实现分工见[架构](../ARCHITECTURE.md)。
