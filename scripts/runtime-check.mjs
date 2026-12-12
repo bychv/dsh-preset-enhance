@@ -3,21 +3,16 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { loadRuntimeHost } from './runtime-host.mts';
 import { AGENT_PRESET_ID, apply } from '../index.mjs';
 import { PresetStore } from '../lib/store.mjs';
 
 if (!process.argv[2]) throw new Error('Usage: node scripts/runtime-check.mjs <dsh app/node_modules>');
-const root = resolve(process.argv[2]);
-const load = name => import(pathToFileURL(join(root, '@deepseek-ai', name, 'lib/index.js')));
-const { Context } = await load('cordis');
-const { default: LlmRuntime, LlmAdapter, createUserMessage } = await load('dsh-llm');
+const { Context, llm: { LlmAdapter, createUserMessage }, plugins } = await loadRuntimeHost(resolve(process.argv[2]));
 const ctx = new Context(), calls = [];
 const dir = await mkdtemp(join(tmpdir(), 'dsh-preset-runtime-'));
 try {
-  for (const name of ['dsh-llm', 'dsh-session', 'dsh-session-projection', 'dsh-system-prompt', 'dsh-tools', 'dsh-agent', 'dsh-agent-loop']) {
-    await ctx.plugin((await load(name)).default, name === 'dsh-agent-loop' ? { agents: [] } : {});
-  }
+  for (const plugin of plugins) await ctx.plugin(plugin, {});
   class Adapter extends LlmAdapter {
     async *stream(options) {
       calls.push(options);

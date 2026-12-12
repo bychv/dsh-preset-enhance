@@ -7,6 +7,8 @@ npm test            # 本地回归用例
 npm run pack:check  # 检查 npm 打包内容
 ```
 
+构建后可用 `node scripts/runtime-check.mjs "<DSH 沙盒槽位>/app/node_modules"` 运行宿主的 AgentLoop。脚本从同一安装目录加载会话服务和原生工具组件，用内存适配器检查两轮注入、宏计数、历史隔离和标题请求旁路，无需模型凭据。该检查不覆盖 Web 加载和真实模型响应。
+
 本地双协议端点可用于观察 Chat Completions 与 Messages 的流式响应和请求记录：
 
 ```powershell
@@ -19,6 +21,7 @@ node tests/fixtures/protocol-server.mjs
 ## 工作台资源加载检查
 
 - **热重载与重启**：通过沙盒 CLI 安装新快照后，确认运行中的 DSH 已完成插件热重载；未重新加载时重启对应槽位（磁盘资源更新不代表进程内的新静态路由已注册）。
+- **核对实际加载版本**：检查测试 profile 的 `pnpm-workspace.yaml` 是否仍将正文包指向旧 tarball。同版本重打包时还需比对安装目录与本次产物的文件哈希。共享环境有旧覆盖时，使用独立测试 profile 验证双包。
 - **依赖连通校验**：新增工作台模块时，需沿工作台入口递归检查所有实际 HTTP 模块依赖，确认全部返回 `200` 且响应类型为 JavaScript，不能只验证配置 API、依赖内联模拟 DOM 测试，或把返回 HTML 页面的 `200` 当成成功。
 - **分段编辑模块**：相关路由为 `/preset-enhance/dsh-template-editor.js`、`/preset-enhance/regex/dsh-template-source.mjs` 和 `/preset-enhance/regex/macros.mjs`。模块缺失时入口应继续加载预设，仅在 DSH 模板编辑区提示错误。检查时使用当前测试槽位及其 Web 认证，勿将登录凭证写入文档。
 - **定向回归**：系统模板回归入口为 `node --test tests/dsh-assembly.test.mjs tests/dsh-system-template.test.mjs tests/regex-ui.test.mjs tests/preset-package.test.mjs`；历史验证与浏览器检查边界见[系统模板验证](testing/2026-10-28-SYSTEM_TEMPLATE_SECTIONS.md)。
