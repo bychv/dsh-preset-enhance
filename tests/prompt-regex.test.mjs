@@ -243,6 +243,21 @@ test('inactive rules and out-of-window history do not consume the worker budget'
   assert.equal(compiled.promptRegex.rules, scripts.length);
 });
 
+test('uncompilable rules do not pull out-of-window history into the worker', () => {
+  const history = [
+    { id: 'old', role: 'user', content: [{ type: 'text', text: 'foo'.repeat(180000) }] },
+    { id: 'recent', role: 'user', content: [{ type: 'text', text: 'foo' }] },
+  ];
+  const scripts = [
+    rule({ scriptName: 'broken', findRegex: '/[unterminated/' }),
+    rule({ scriptName: 'recent-only', maxDepth: 0 }),
+  ];
+  const compiled = compilePreset(presetWith(scripts), history, { seed: 's' });
+  assert.equal(compiled.messages.find(m => m.id === 'old').content[0].text, history[0].content[0].text);
+  assert.equal(compiled.messages.find(m => m.id === 'recent').content[0].text, 'bar');
+  assert.deepEqual(compiled.promptRegex.applied, ['recent-only']);
+});
+
 test('depth windows reach the right floors inside a compilation', () => {
   const history = [
     { id: 'u1', role: 'user', content: [{ type: 'text', text: 'older' }] },

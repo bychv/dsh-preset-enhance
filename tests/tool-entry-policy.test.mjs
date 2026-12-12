@@ -231,6 +231,7 @@ async function createHarness(seed) {
   ]);
   let handler;
   let guard;
+  let modeListCalls = 0;
   const ctx = {
     sessions: { get: id => sessions.get(id) },
     on: (event, fn) => { listeners[event] = fn; },
@@ -246,7 +247,7 @@ async function createHarness(seed) {
     commands: { register: () => () => {} },
     agentPresets: {
       readDocument: async () => ({ content: STANDARD_COMPOSITION }),
-      list: async () => MODE_ROWS,
+      list: async () => { modeListCalls++; return MODE_ROWS; },
       standingKeyFor: async id => 'scope:' + id,
     },
     llm: { stream: options => listeners['llm/stream'](options, async function* () {
@@ -296,6 +297,7 @@ async function createHarness(seed) {
   const checkGuard = (sessionId, name) => guard({ name, agent: { session: sessions.get(sessionId) } });
   return {
     post, get, send, names, checkGuard, read: () => store.read(),
+    modeListCalls: () => modeListCalls,
     cleanup: async () => {
       for (const dispose of disposers.reverse()) { try { dispose(); } catch {} }
       await rm(dir, { recursive: true, force: true });
@@ -333,8 +335,15 @@ test('connection refresh includes live settings but omits libraries and tool cat
   const h = await createHarness(seedStandard);
   try {
     const full = await h.get('s');
+    const callsBefore = h.modeListCalls();
     const light = await h.get('s', '&connectionOnly=1');
-    for (const field of ['revision', 'sessionMode', 'modeDefaultPresetId', 'connectionChoice', 'protocolNotes', 'stripHarnessHeaders', 'deepseekSafetyCheck']) {
+    assert.equal(h.modeListCalls(), callsBefore);
+    for (const field of [
+      'dshSystemTemplate', 'revision', 'startupError', 'deepseekSafetyCheck', 'stripHarnessHeaders',
+      'modeDefaultPresetId', 'modeDefaultName', 'subagentPresetMode', 'subagentPresetId', 'subagentPresetSince',
+      'sidePresetMode', 'sidePresetId', 'sidePresetSince', 'presetMode', 'sessionMode', 'protocol',
+      'connectionChoice', 'protocolNotes',
+    ]) {
       assert.ok(Object.hasOwn(light, field), field);
       assert.deepEqual(light[field], full[field]);
     }

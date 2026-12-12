@@ -179,6 +179,36 @@ test('the switches and rules the workbench writes are the ones the compile path 
   } finally { await harness.cleanup(); }
 });
 
+test('regex-test filters out non-runnable rules before sending to the worker while returning full plan', async () => {
+  const harness = await createHarness();
+  try {
+    const promptScripts = [
+      ...Array.from({ length: 201 }, (_, i) => rule({ id: 'off-' + i, scriptName: '停用-' + i, disabled: true })),
+      rule({ id: 'disp', scriptName: '仅显示', promptOnly: false, markdownOnly: true }),
+      rule({ id: 'other-target', scriptName: '仅助手', placement: 2 }),
+      rule({ id: 'active', scriptName: '启用规则' }),
+    ];
+    const promptRes = await test$(harness, presetWith(promptScripts), { channel: 'prompt', target: 'user', text: 'a(b)c' });
+    assert.equal(promptRes.statusCode, 200);
+    assert.equal(promptRes.payload.result.after, 'ac');
+    assert.deepEqual(promptRes.payload.result.applied, ['启用规则']);
+    assert.equal(promptRes.payload.rules.length, promptScripts.length);
+    assert.equal(promptRes.payload.rules.find(r => r.id === 'active').hit, true);
+    assert.equal(promptRes.payload.rules.find(r => r.id === 'disp').runs, false);
+
+    const displayScripts = [
+      ...Array.from({ length: 201 }, (_, i) => rule({ id: 'prompt-' + i, scriptName: '仅提示词-' + i, promptOnly: true, markdownOnly: false })),
+      rule({ id: 'd-active', scriptName: '显示生效', promptOnly: false, markdownOnly: true, placement: 2 }),
+    ];
+    const displayRes = await test$(harness, presetWith(displayScripts), { channel: 'display', text: 'a(b)c' });
+    assert.equal(displayRes.statusCode, 200);
+    assert.equal(displayRes.payload.result.after, 'ac');
+    assert.deepEqual(displayRes.payload.result.applied, ['显示生效']);
+    assert.equal(displayRes.payload.rules.length, displayScripts.length);
+    assert.equal(displayRes.payload.rules.find(r => r.id === 'd-active').hit, true);
+  } finally { await harness.cleanup(); }
+});
+
 /* ----------------------------------------------------------------- editor side */
 
 const basePreset = extra => ({

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { RequestSnapshots, traceRequest, messageOrigins, previewMessages } from '../lib/request-preview.mjs';
 import { installDeepSeekBetaBridge } from '../lib/deepseek-beta.mjs';
+import { withRequestOptions } from '../lib/request-options.mjs';
 
 test('preview maps repeated content once per occurrence, separately by role', () => {
   const content = [{ type: 'text', text: 'same' }];
@@ -75,4 +76,45 @@ test('snapshot caps expire old bodies without pretending a summary is the full r
     assert.equal(store.read('large').raw, undefined); assert.match(store.read('large').unavailable, /上限/);
     assert.equal(store.read('large').source, 'adapter-input');
   } finally { store.close(); }
+});
+
+test('prepareFetch combines prefix rewrite, safety_check, content-length stripping, and partial refusal control', async () => {
+  const original = globalThis.fetch;
+  const store = new RequestSnapshots();
+  const forwarded = [];
+  const sse = [
+    'data: ' + JSON.stringify({ choices: [{ index: 0, delta: { content: 'hello' }, finish_reason: null }] }),
+    'data: ' + JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'content_filter' }] }),
+    'data: [DONE]',
+    '',
+  ].join('\n\n');
+  globalThis.fetch = async (url, init) => {
+    forwarded.push({ url, headers: new Headers(init.headers), body: init.body });
+    return new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  };
+  const bridge = installDeepSeekBetaBridge({ effect() {} });
+  const release = bridge.activate('s', '<think>', { mode: 'chat-completions', stream: true });
+  try {
+    for (const level of ['low', 'high']) {
+      let responseText = '';
+      const stream = withRequestOptions(undefined, level, async function* () {
+        const res = await fetch('https://api.deepseek.com/chat/completions', {
+          method: 'POST',
+          headers: { 'x-deepseek-harness-session-id': 's', 'content-length': '999' },
+          body: JSON.stringify({ model: 'deepseek-reasoner', stream: true, messages: [{ role: 'user', content: 'hi' }, { role: 'assistant', content: '<think>' }] }),
+        });
+        responseText = await res.text();
+        yield 'done';
+      }, { sessionId: 's', registry: release.registry });
+      for await (const _ of traceRequest(store, 's', { messages: [] }, stream)) {}
+      const sent = forwarded.at(-1);
+      assert.equal(sent.headers.has('content-length'), false);
+      const wire = JSON.parse(sent.body);
+      assert.deepEqual(wire.safety_check, { level });
+      assert.equal(wire.messages.at(-1).prefix, true);
+      assert.equal(store.read('s').raw, sent.body);
+      if (level === 'low') assert.match(responseText, /回复因内容安全审核中止/);
+      else assert.doesNotMatch(responseText, /回复因内容安全审核中止/);
+    }
+  } finally { release(); bridge.dispose(); store.close(); globalThis.fetch = original; }
 });

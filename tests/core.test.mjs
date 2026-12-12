@@ -114,10 +114,26 @@ test('agent preset mode refreshes managed files while keeping unrelated files', 
 test('store snapshots invalidate on replacement and deletion, mutable consumers stay isolated', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'preset-cache-'));
   const file = join(dir, 'state.json');
-  const store = new PresetStore(file), other = new PresetStore(file);
-  const unsubscribe = store.subscribe(state => { state.global.name = 'subscriber'; });
+  const store = new PresetStore(file), other = new PresetStore(file), third = new PresetStore(file);
+  const observed = [];
+  const unsubscribeSub = store.subscribe(state => { state.global.name = 'subscriber'; });
+  const unsubscribeObs = store.observe(state => { observed.push(state.global.name); });
   try {
-    await store.transaction(state => { state.global.name = 'first'; });
+    const missingSnap = await store.snapshot();
+    assert.throws(() => { missingSnap.global.name = 'mutated'; }, TypeError);
+    (await store.read()).global.name = 'draft';
+    assert.equal((await store.snapshot()).global.name, undefined);
+
+    const draft = { name: 'first' };
+    const txResult = await store.transaction(state => { state.global = draft; return state.global.name; });
+    assert.equal(txResult, 'first');
+    assert.equal(observed.at(-1), 'first');
+    draft.name = 'caller-still-mutable';
+
+    const [coldA, coldB] = await Promise.all([third.snapshot(), third.snapshot()]);
+    assert.equal(coldA, coldB);
+    assert.equal(coldA.global.name, 'first');
+
     const cached = await store.snapshot();
     assert.equal(cached.global.name, 'first');
     assert.throws(() => { cached.global.name = 'mutated'; }, TypeError);
@@ -128,10 +144,13 @@ test('store snapshots invalidate on replacement and deletion, mutable consumers 
     await store.transaction(state => { state.global.name += '!'; });
     assert.equal((await other.snapshot()).global.name, 'other!');
     await rm(file);
-    assert.deepEqual((await store.snapshot()).global, {});
+    const deletedSnap = await store.snapshot();
+    assert.deepEqual(deletedSnap.global, {});
+    assert.throws(() => { deletedSnap.global.name = 'mutated'; }, TypeError);
   } finally {
-    unsubscribe();
-    await Promise.all([store.close(), other.close()]);
+    unsubscribeSub();
+    unsubscribeObs();
+    await Promise.all([store.close(), other.close(), third.close()]);
     await rm(dir, { recursive: true, force: true });
   }
 });

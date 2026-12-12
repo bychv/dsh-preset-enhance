@@ -150,8 +150,22 @@ const CLEANUP_INTERVAL_MS = 60 * 60 * 1_000;
 
 interface StoreQueue {
   tail: Promise<unknown>;
-  listeners?: Set<(state: PresetState) => void>;
+  listeners?: Set<(state: Readonly<PresetState>) => void>;
   nextCleanup?: number;
+  snapshot?: { stamp: string; state: PresetState } | undefined;
+  loading?: { stamp: string; promise: Promise<PresetState> } | undefined;
+}
+
+function deepFreeze<T>(root: T): T {
+  if (!root || typeof root !== 'object') return root;
+  const pending: object[] = [root];
+  while (pending.length) {
+    const value = pending.pop()!;
+    if (Object.isFrozen(value)) continue;
+    Object.freeze(value);
+    for (const child of Object.values(value)) if (child && typeof child === 'object') pending.push(child);
+  }
+  return root;
 }
 
 interface TransactionOptions<T> {
@@ -196,7 +210,6 @@ export class PresetStoreClosedError extends Error {
 /** Serialized atomic updates prevent lost editor writes. */
 export class PresetStore {
   readonly file: string;
-  #snapshot?: { stamp: string; state: PresetState } | undefined;
   #key: string;
   #closed = false;
   #closing: Promise<void> | null = null;
@@ -209,12 +222,12 @@ export class PresetStore {
   /** Whether close() was called; from then on new transactions are refused. */
   get closed(): boolean { return this.#closed; }
 
-  async #read(file = this.file): Promise<ReturnType<typeof parseState>> {
+  async #read(file = this.file): Promise<ReturnType<typeof parseState> & { missing: boolean }> {
     try {
-      return parseState(await readFile(file, 'utf8'));
+      return { ...parseState(await readFile(file, 'utf8')), missing: false };
     } catch (error) {
       if (!isErrno(error, 'ENOENT')) throw error;
-      return { state: initialState(), legacySessions: false };
+      return { state: initialState(), legacySessions: false, missing: true };
     }
   }
 
@@ -224,26 +237,39 @@ export class PresetStore {
   }
 
   async snapshot(): Promise<PresetState> {
+    if (this.#closed) {
+      const { state } = await this.#read();
+      return deepFreeze(state);
+    }
+    const queue = queueFor(this.#key);
     const info = await stat(this.file, { bigint: true }).catch(error => {
       if (isErrno(error, 'ENOENT')) return undefined;
       throw error;
     });
     if (!info) {
-      this.#snapshot = undefined;
-      return initialState();
+      queue.snapshot = undefined;
+      queue.loading = undefined;
+      return deepFreeze(initialState());
     }
     const stamp = [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(':');
-    if (this.#snapshot?.stamp === stamp) return this.#snapshot.state;
-    const { state } = await this.#read();
-    const pending: object[] = [state];
-    while (pending.length) {
-      const value = pending.pop()!;
-      if (Object.isFrozen(value)) continue;
-      Object.freeze(value);
-      for (const child of Object.values(value)) if (child && typeof child === 'object') pending.push(child);
+    if (queue.snapshot?.stamp === stamp) return queue.snapshot.state;
+    if (queue.loading?.stamp === stamp) return await queue.loading.promise;
+    const loading: { stamp: string; promise: Promise<PresetState> } = { stamp, promise: null! };
+    loading.promise = (async () => {
+      const { state, missing } = await this.#read();
+      deepFreeze(state);
+      if (queue.loading === loading) {
+        if (missing) queue.snapshot = undefined;
+        else if (!this.#closed) queue.snapshot = { stamp, state };
+      }
+      return state;
+    })();
+    queue.loading = loading;
+    try {
+      return await loading.promise;
+    } finally {
+      if (queue.loading === loading) queue.loading = undefined;
     }
-    if (!this.#closed) this.#snapshot = { stamp, state };
-    return state;
   }
 
   /** Clean abandoned temps and compact legacy sessions on activation. */
@@ -289,13 +315,16 @@ export class PresetStore {
         const write = (options.compactLegacy && legacySessions) || (options.shouldWrite?.(result) ?? true);
         if (write) {
           await writeAtomicFile(file, JSON.stringify(state), options.signal);
-          this.#snapshot = undefined;
+          queue.snapshot = undefined;
+          queue.loading = undefined;
         }
         return { result, committed: write ? state : undefined };
       }, options.signal);
       const { committed } = outcome;
-      if (committed) for (const listener of queueFor(this.#key).listeners ?? []) {
-        try { listener(committed); } catch { /* Observers cannot fail a committed write. */ }
+      if (committed && queue.listeners?.size) {
+        for (const listener of [...queue.listeners]) {
+          try { listener(committed); } catch { /* Observers cannot fail a committed write. */ }
+        }
       }
       return outcome.result;
     });
@@ -317,7 +346,9 @@ export class PresetStore {
    */
   close(): Promise<void> {
     this.#closed = true;
-    this.#snapshot = undefined;
+    const queue = queueFor(this.#key);
+    queue.snapshot = undefined;
+    queue.loading = undefined;
     this.#closing ??= this.drain();
     return this.#closing;
   }

@@ -7,7 +7,7 @@ import { MAX_PRESET_CONTEXT_BYTES, PRESET_CONTEXT_BLOCK, contextFilesOf, presetC
 import { applyHistoryPatches, historyInsertionIndex, validateHistoryPatches } from './history-patches.mjs';
 import { createMacroContext, renderMacros } from './macros.mjs';
 import { resolveTemplateBindings, templateBindings } from './template-bindings.mjs';
-import { PREFILL_DEPTH, applyChatSegments, buildChatDepths, chatTargetOf, depthInWindow, planChatMessage, readPromptRegexOptions, readRegexScripts, regexName, regexPlacement } from './prompt-regex.mjs';
+import { PREFILL_DEPTH, applyChatSegments, buildChatDepths, chatTargetOf, depthInWindow, isPatternUsable, planChatMessage, readPromptRegexOptions, readRegexScripts, regexName, regexPlacement } from './prompt-regex.mjs';
 import type { ChatMessagePlan } from './prompt-regex.mjs';
 import { getRegexRunner } from './regex-runner.mjs';
 import type {
@@ -311,6 +311,7 @@ export function compilePreset(preset: SillyTavernPreset, history: HostMessage[] 
   const regexApplied = new Set<string>();
   const candidates = regexScripts.flatMap(script => {
     if (script.disabled === true || script.promptOnly !== true || typeof script.findRegex !== 'string' || !script.findRegex) return [];
+    if (!isPatternUsable(script.findRegex, script.substituteRegex)) return [];
     const { targets } = regexPlacement(script.placement);
     return targets.length ? [{ script, targets }] : [];
   });

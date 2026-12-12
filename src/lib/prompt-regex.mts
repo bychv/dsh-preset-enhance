@@ -169,7 +169,7 @@ export function compilePattern(pattern: string): RegExp {
   return regex;
 }
 
-function isPatternUsable(pattern: string, substitute: unknown): boolean {
+export function isPatternUsable(pattern: string, substitute: unknown): boolean {
   try { compilePattern(expandPattern(pattern, substitute, null)); return true; }
   catch { return false; }
 }

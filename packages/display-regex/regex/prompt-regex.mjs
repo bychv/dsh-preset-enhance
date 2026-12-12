@@ -167,7 +167,7 @@ export function compilePattern(pattern) {
     patternCache.set(pattern, regex);
     return regex;
 }
-function isPatternUsable(pattern, substitute) {
+export function isPatternUsable(pattern, substitute) {
     try {
         compilePattern(expandPattern(pattern, substitute, null));
         return true;

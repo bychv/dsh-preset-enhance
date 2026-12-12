@@ -325,7 +325,7 @@ export async function apply(ctx, config = {}) {
         const session = agent.session;
         if (!session?.id || ctx.agents?.get(session.id) !== agent)
             return undefined;
-        const state = await store.read();
+        const state = await store.snapshot();
         refreshPolicies(state);
         const binding = resolveSessionBinding(state, session, session.id);
         const record = binding?.enabled ? state.presets.find(row => row.id === binding.presetId) : undefined;
@@ -677,7 +677,7 @@ export async function apply(ctx, config = {}) {
     const reader = createPresetReader(ctx, async () => {
         if (startupError || lifecycle.closing)
             throw new Error('预设服务不可用');
-        return await store.read();
+        return await store.snapshot();
     }, (state, sessionId) => resolveSessionBinding(state, ctx.sessions.get(sessionId), sessionId), () => templateRegistry.service.list());
     ctx.effect(() => () => reader.close(), 'preset-enhance: read API cleanup');
     ctx.provide?.('presetReader', reader.service);
@@ -803,8 +803,6 @@ export async function apply(ctx, config = {}) {
                             preview: picked ? presetPickerPreview(picked, binding?.presetId === picked.id ? binding : undefined, templateBindings(picked.preset, templateRegistry.service.list())) : null,
                         });
                     }
-                    const connectionInfo = sessionConnection(ctx, sessionId);
-                    const fallback = !ownGet(state.bindings, sessionId) ? autoBindingForSession(state, session, liveMode) : undefined;
                     const modeDefault = defaultRecordForSession(state, session, liveMode);
                     let dshSystemTemplate;
                     try {
@@ -835,6 +833,8 @@ export async function apply(ctx, config = {}) {
                     };
                     if (url.searchParams.get('connectionOnly') === '1')
                         return respond(res, 200, connectionState);
+                    const connectionInfo = sessionConnection(ctx, sessionId);
+                    const fallback = !ownGet(state.bindings, sessionId) ? autoBindingForSession(state, session, liveMode) : undefined;
                     const modes = await agentModeRows(ctx);
                     const discovered = await discoverModeToolCatalogs(ctx, modes);
                     const catalogs = requestToolCatalogs(ctx, state, discovered.catalogs, sessionId);
@@ -902,7 +902,7 @@ export async function apply(ctx, config = {}) {
                 }
                 if (body.action === 'preview') {
                     const sessionId = String(body.sessionId ?? '');
-                    const current = await store.read();
+                    const current = await store.snapshot();
                     const session = ctx.sessions.get(sessionId);
                     const mode = sessionModeId(session) || (!session ? String(body.modeId ?? '') : '') || ctx.agentPresets?.defaultId || '';
                     const connection = sessionConnection(ctx, sessionId);
@@ -2323,12 +2323,16 @@ function regexTestResult(body) {
         notes.push('总开关未开启：真实请求不会执行任何规则，下面是规则本身的效果');
     if (channel === 'prompt' && requested === 'prefill' && !options.includePrefill)
         notes.push('未开启“同时处理预填充”：真实请求不会处理预填充');
+    const runnable = scripts.filter((_, index) => {
+        const entry = plan[index];
+        return entry.runs && entry.targets.includes(target);
+    });
     // The box always runs the rules so a user can author them; the notes above say whether a real
     // request would run them (the switches are reported, not silently applied).
     const prepared = getRegexRunner().run({
         channel,
         segments: [{ text, target, depth }],
-        scripts,
+        scripts: runnable,
         seed: ctx.seed,
         draws: ctx.draws,
         local: { ...ctx.local },

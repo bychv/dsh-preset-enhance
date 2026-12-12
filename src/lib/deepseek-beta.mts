@@ -254,10 +254,12 @@ function prepareFetch(input: FetchInput, init: RequestInitLike, registries: read
   }
   if (rewrite.changed && body) {
     rewrite.init = { ...rewrite.init, body: JSON.stringify(body) };
-    if (new Headers(rewrite.init.headers).has('content-length')) {
+    if (rewrite.init.headers !== undefined) {
       const headers = new Headers(rewrite.init.headers);
-      headers.delete('content-length');
-      rewrite.init.headers = headers;
+      if (headers.has('content-length')) {
+        headers.delete('content-length');
+        rewrite.init.headers = headers;
+      }
     }
   }
   return { rewrite, body };
