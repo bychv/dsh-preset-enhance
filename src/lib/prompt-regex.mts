@@ -255,7 +255,7 @@ export interface RegexRunResult {
   replacements: number;
 }
 
-/** Run one rule over one text. Macro expansion happens last, over the replacement result. */
+/** Run one rule over one text, expanding macros inside each replacement. */
 export function runRegexScriptDetailed(text: string, script: RegexScript, ctx: MacroContext, limits?: { maxReplacements: number; maxOutputChars: number }): RegexRunResult {
   const find = typeof script.findRegex === 'string' ? script.findRegex : '';
   if (script.disabled === true || !find || text === '') return { text, matched: false, replacements: 0 };
@@ -273,14 +273,12 @@ export function runRegexScriptDetailed(text: string, script: RegexScript, ctx: M
   const replaced = text.replace(regex, (...args: unknown[]) => {
     matched = true; replacements += 1;
     if (limits && replacements > limits.maxReplacements) throw new Error('正则替换次数超过上限');
-    const value = renderReplacement(template, matchOf(args), trim);
+    const value = renderMacros(renderReplacement(template, matchOf(args), trim), ctx);
     produced += value.length;
     if (limits && produced > limits.maxOutputChars) throw new Error('正则输出超过上限');
     return value;
   });
-  // Only a real replacement pulls in the macro pass: expanding macros inside untouched chat text
-  // is not what the request copy is for.
-  return { text: matched ? renderMacros(replaced, ctx) : text, matched, replacements };
+  return { text: replaced, matched, replacements };
 }
 
 /** Same run, for callers that only need the text. */

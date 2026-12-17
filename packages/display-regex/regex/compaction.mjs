@@ -18,7 +18,9 @@ export const COMPACT_CHECKPOINT_KIND = 'compact-checkpoint';
 export function isCompactionCheckpoint(message) {
     return message?.source?.kind === COMPACT_CHECKPOINT_KIND;
 }
-/** Whether a message may be treated as user-authored chat text (not plumbing, not a checkpoint). */
+/** Whether a message is a user turn, including one that consists only of attachments. */
 export function isUserAuthored(message) {
-    return message?.role === 'user' && message?.source?.kind !== 'tool' && !isCompactionCheckpoint(message);
+    return message?.role === 'user' &&
+        message.source?.kind !== 'tool' && message.source?.kind !== 'runtime-context' &&
+        !isCompactionCheckpoint(message) && !message.content?.some(block => block.type === 'tool-result');
 }

@@ -129,8 +129,8 @@ templates.register(ctx, {
 
 | `input` | 提供的消息字段 |
 | --- | --- |
-| `latest-user` | `latestUser` 为最近一条用户消息，排除工具结果和压缩检查点 |
-| `history` | `history` 为编译前的历史消息，`latestUser` 指向其中的最近用户消息；可用于按原始深度修改历史 |
+| `latest-user` | `latestUser` 为最近一条实际用户消息，排除 DSH 运行时上下文、工具结果和压缩检查点 |
+| `history` | `history` 为编译前的完整历史，`latestUser` 按同样规则选取并引用其中的消息，可用于按原始深度修改历史 |
 | `conversation-text` | `conversationText` 为按时间顺序排列的纯正文，`userText` 也经过过滤 |
 
 定义文本中的宏照常展开；槽位结果作为字面文本插入，不递归执行其中的宏。可用上下文类型为 `DynamicTemplateContextV1`，运行时注册类型为 `TemplateRuntimeV1`（外部模型调用由动态预填充提供者实现）。

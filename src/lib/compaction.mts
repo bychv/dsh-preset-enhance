@@ -20,7 +20,13 @@ export function isCompactionCheckpoint(message: { source?: { kind?: string } } |
   return message?.source?.kind === COMPACT_CHECKPOINT_KIND;
 }
 
-/** Whether a message may be treated as user-authored chat text (not plumbing, not a checkpoint). */
-export function isUserAuthored(message: { role?: string; source?: { kind?: string } } | undefined | null): boolean {
-  return message?.role === 'user' && message?.source?.kind !== 'tool' && !isCompactionCheckpoint(message);
+/** Whether a message is a user turn, including one that consists only of attachments. */
+export function isUserAuthored(message: {
+  role?: string;
+  source?: { kind?: string };
+  content?: readonly { type: string }[];
+} | undefined | null): boolean {
+  return message?.role === 'user' &&
+    message.source?.kind !== 'tool' && message.source?.kind !== 'runtime-context' &&
+    !isCompactionCheckpoint(message) && !message.content?.some(block => block.type === 'tool-result');
 }

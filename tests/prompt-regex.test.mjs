@@ -110,11 +110,25 @@ test('substituteRegex keeps, expands or escapes the pattern macros', () => {
   assert.equal(escapeRegexLiteral('a.b*c'), 'a\\.b\\*c');
 });
 
-test('macros expand over the replacement result, and untouched text is left alone', () => {
-  const values = { char: 'Ada' };
-  assert.equal(runRegexScript('hi X', rule({ findRegex: '/X/', replaceString: '{{char}}' }), ctx(values)), 'hi Ada');
-  // No match means no macro pass: chat text that happens to contain braces is not rewritten.
-  assert.equal(runRegexScript('hi {{char}}', rule({ findRegex: '/X/', replaceString: '{{char}}' }), ctx(values)), 'hi {{char}}');
+test('regex expands macros within each replacement and preserves unmatched text', () => {
+  const context = ctx({ char: 'Ada' });
+  const script = rule({ findRegex: '/X/g', replaceString: '{{char}}-{{incvar::count}}' });
+  const original = '{{char}} X {{setvar::outside::1}} X {{char}}';
+  assert.equal(runRegexScript(original, script, context), '{{char}} Ada-1 {{setvar::outside::1}} Ada-2 {{char}}');
+  assert.equal(context.local.count, '2');
+  assert.equal(context.local.outside, undefined);
+  assert.equal(runRegexScript('hi {{char}}', script, context), 'hi {{char}}');
+});
+
+test('a replacement cannot complete a macro spanning unmatched text', () => {
+  const context = ctx({ char: 'Ada' });
+  assert.equal(runRegexScript('{{X}}', rule({ findRegex: '/X/', replaceString: 'char' }), context), '{{char}}');
+});
+
+test('macro expansion preserves macro arguments built from regex captures', () => {
+  const context = ctx();
+  const script = rule({ findRegex: '/name=(\\w+)/', replaceString: '{{setvar::name::$1}}{{getvar::name}}' });
+  assert.equal(runRegexScript('name=Ada', script, context), 'Ada');
 });
 
 test('reusing a global rule gives the same result every time', () => {

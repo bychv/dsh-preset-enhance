@@ -38,6 +38,30 @@ test('dynamic data is evaluated per request and remains literal; all inputs are 
   } finally { f.registry.close(); }
 });
 
+test('latest-user and history resolvers skip runtime context even after attachment-only input', async () => {
+  const image = { type: 'image', attachment: { attachmentId: 'example-image' } };
+  const latest = { ...user('latest'), content: [image] };
+  const context = { ...user('runtime'), source: { kind: 'runtime-context', form: 'snapshot' } };
+  const history = [user('previous text'), latest, context];
+  for (const input of ['latest-user', 'history']) {
+    let received;
+    const f = fixture(ctx => { received = ctx; return 'ok'; }, { dynamic: { resolverId: 'read', input } });
+    try {
+      await prepareDynamicTemplates(f.registry, f.preset, history, { purpose: 'request' });
+      assert.equal(received.latestUser.id, latest.id);
+      assert.deepEqual(received.latestUser.content, [image]);
+      assert.equal(received.userText, '');
+      if (input === 'history') {
+        assert.equal(received.latestUser, received.history[1], 'keep identity for depth-based patching');
+        assert.equal(received.history[2].source.kind, 'runtime-context');
+      } else assert.equal(received.history, undefined);
+      await prepareDynamicTemplates(f.registry, f.preset, [context], { purpose: 'preview' });
+      assert.equal(received.latestUser, undefined);
+      assert.equal(received.userText, '');
+    } finally { f.registry.close(); }
+  }
+});
+
 test('invalid imported resolver config rejects before invoking the provider', async () => {
   let calls = 0;
   const f = fixture(() => { calls++; return 'body'; });

@@ -54,10 +54,9 @@ export async function prepareDynamicTemplates(registry: ReturnType<typeof create
   const ordinary = work.filter(id => !leases.get(id)?.template?.dynamic?.prefill);
   const generators = work.filter(id => leases.get(id)?.template?.dynamic?.prefill);
   const copied = needsHistory ? freeze(structuredClone(history)) : undefined;
-  // A compaction checkpoint is not user input: latestUser/userText must not become a
-  // summary. The checkpoint stays in the history a 'history' resolver receives.
+  // Keep the full history for depth-based resolvers while selecting only genuine user turns.
   const needsLatest = ordinary.some(id => leases.get(id)?.template?.dynamic?.input !== 'conversation-text');
-  const latest = needsLatest ? (copied ?? history).findLast(m => isUserAuthored(m) && !m.content?.some(b => b.type === 'tool-result')) : undefined;
+  const latest = needsLatest ? (copied ?? history).findLast(isUserAuthored) : undefined;
   const latestUser = latest ? copied ? latest : freeze(structuredClone(latest)) : undefined;
   const userText = latestUser?.content?.filter(b => b.type === 'text').map(b => b.text ?? '').join('\n') ?? '';
   const dialogue = ordinary.some(id => leases.get(id)?.template?.dynamic?.input === 'conversation-text')

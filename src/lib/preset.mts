@@ -153,13 +153,12 @@ export function compilePreset(preset: SillyTavernPreset, history: HostMessage[] 
   const resolved = resolveTemplateBindings(preset, options.templateCatalog, new Set(getOrder(preset, options.characterId).filter(item => item.enabled).map(item => item.identifier)), options.dynamicBodies ?? {});
   const originalPrefill = preset.prompts.find(prompt => prompt.identifier === DYNAMIC_PREFILL_ID);
   preset = resolved.preset;
-  // A compaction checkpoint is not a user turn: excluding it keeps lastusermessage, and the
-  // dynamic values derived from it, pointing at what the user actually wrote. The checkpoint
-  // still stays in history for the model and for history-reading resolvers.
-  const last = (role: 'user' | 'assistant') => textOf(history.findLast(m =>
-    m.role === role && (role !== 'user' || isUserAuthored(m))));
+  // Select the user message before extracting text. An image-only turn has empty text,
+  // even when an older user message contains words.
+  const latestUser = history.findLast(isUserAuthored);
+  const latestAssistant = history.findLast(message => message.role === 'assistant');
   const ctx = createMacroContext({ local: options.local, global: options.global, seed: options.seed ?? 'preview', values: {
-      user: 'User', char: 'Assistant', lastusermessage: last('user'), lastcharmessage: last('assistant'),
+      user: 'User', char: 'Assistant', lastusermessage: textOf(latestUser), lastcharmessage: textOf(latestAssistant),
       lastmessage: textOf(history.at(-1)), ...options.values, ...options.dshSystemTemplate?.values,
     } });
   const before: HostMessage[] = [], after: HostMessage[] = [], depthEntries: DepthEntry[] = [], entries: CompiledEntry[] = [];

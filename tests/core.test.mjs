@@ -1903,6 +1903,25 @@ test('a message whose text merely contains the marker word is still a real user 
   assert.equal(compilePreset(preset, [spoken]).messages[0].content[0].text, 'last=我说了 compact-checkpoint 这个词');
 });
 
+test('lastusermessage ignores trailing runtime context and uses the latest real input, including image turns', () => {
+  const preset = { prompts: [{ identifier: 'p', role: 'system', content: 'last={{lastusermessage}}' }] };
+  const image = { type: 'image', attachment: { attachmentId: 'example-image' } };
+  const context = { ...msg('ctx', 'user', 'DSH runtime context'), source: { kind: 'runtime-context', form: 'snapshot' } };
+  const toolResult = { id: 'tool', role: 'user', content: [{ type: 'tool-result', toolCallId: 'example', content: [] }] };
+  const earlier = msg('earlier', 'user', 'previous question');
+  for (const [content, expected] of [
+    [[{ type: 'text', text: 'steered input' }, image], 'steered input'],
+    [[image], ''],
+  ]) {
+    const latest = { id: 'latest', role: 'user', source: { kind: 'user' }, content };
+    const result = compilePreset(preset, [earlier, msg('assistant', 'assistant', 'reply'), latest, context, toolResult]);
+    assert.equal(result.messages[0].content[0].text, 'last=' + expected);
+    assert.deepEqual(result.messages.find(message => message.id === 'latest').content, content);
+    assert.ok(result.messages.some(message => message.id === 'ctx'));
+  }
+  assert.equal(compilePreset(preset, [context, toolResult]).messages[0].content[0].text, 'last=');
+});
+
 test('history edits refuse to rewrite a compaction checkpoint', () => {
   const target = checkpoint('c1', '摘要正文');
   // Validation rejects the patch with a clear reason rather than silently rewriting it.
