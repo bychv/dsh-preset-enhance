@@ -5,7 +5,7 @@ import type { ChatModelConfig } from '../vendor/deepseek-chat/config.mjs';
 /** Copy only Chat-supported model facts; Messages prompt/tool policies must not leak in. */
 function modelConfig(row: any): ChatModelConfig {
   const result: ChatModelConfig = { id: row.id, name: row.name || row.id };
-  for (const key of ['description', 'contextWindow', 'maxTokens', 'inputModalities', 'imagePixelBudget', 'imageMaxBytes', 'reasoningEffort'] as const) {
+  for (const key of ['description', 'contextWindow', 'maxTokens', 'inputModalities', 'imagePixelBudget', 'imageMaxBytes', 'imageTargetBytes', 'reasoningEffort'] as const) {
     if (row[key] !== undefined) (result as any)[key] = structuredClone(row[key]);
   }
   return result;

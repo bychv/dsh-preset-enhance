@@ -116,20 +116,11 @@ function systemText(system: unknown, note: (field: string, detail: string) => vo
   return out;
 }
 
-function toolResultText(content: unknown, note: (field: string, detail: string) => void): string {
+function toolResultContent(content: unknown, note: (field: string, detail: string) => void): string | JsonObject[] {
   if (typeof content === 'string') return content;
   if (!Array.isArray(content)) return content == null ? '' : text(content);
-  let out = '';
-  for (const raw of content) {
-    if (!isObject(raw)) continue;
-    if (raw.type === 'text') { out += text(raw.text); noteCacheControl(raw, note); continue; }
-    if (raw.type === 'image') {
-      note('tool_result image', 'Chat Completions 的工具消息只能携带文本，工具结果中的图片已丢弃。');
-      continue;
-    }
-    noteUnsupportedBlock(raw, 'tool_result', note);
-  }
-  return out;
+  const parts = userParts(content.filter(isObject), note);
+  return parts.every(part => part.type === 'text') ? parts.map(part => text(part.text)).join('') : parts;
 }
 
 function imagePart(block: JsonObject, note: (field: string, detail: string) => void): JsonObject | null {
@@ -229,7 +220,7 @@ function appendMessage(raw: unknown, out: JsonObject[], note: (field: string, de
     if (result.is_error !== undefined) {
       note('tool_result.is_error', 'Chat Completions 的工具消息没有错误标记，已丢弃。');
     }
-    const content = toolResultText(result.content, note);
+    const content = toolResultContent(result.content, note);
     out.push({ role: 'tool', tool_call_id: text(result.tool_use_id), content: content || '(no output)' });
   }
   const parts = userParts(regular, note);

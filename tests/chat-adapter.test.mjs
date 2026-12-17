@@ -522,6 +522,11 @@ test('request-image target maths never enlarges and converges under the caps', (
   assert.equal(deepSeekImageTokens(huge.width, huge.height) <= 1024, true);
   assert.equal(huge.width < 8000 && huge.height < 6000, true);
   assert.equal(huge.maxBytes, DEFAULT_REQUEST_IMAGE_MAX_BYTES);
+  assert.equal(huge.imageTargetBytes, 2 * 1024 * 1024);
+  assert.equal(huge.maxImageBytes, 32 * 1024 * 1024);
+  const restricted = resolveRequestImageTarget({ id: 'm', name: 'M', imageMaxBytes: 4096, imageTargetBytes: 8192 }, huge);
+  assert.equal(restricted.maxImageBytes, 4096);
+  assert.equal(restricted.imageTargetBytes, 4096);
   assert.deepEqual(deepSeekRequestImageDimensions(huge.width, huge.height), { width: huge.width, height: huge.height });
   // A low-detail pixel budget is a total-pixel cap and still never enlarges.
   const low = resolveRequestImageTarget({ id: 'm', name: 'M', inputModalities: ['image'], imagePixelBudget: 'low' }, { width: 4000, height: 4000 });
@@ -569,6 +574,19 @@ test('a retained image without prepared bytes fails before anything is sent', ()
   const options = { provider: 'p', model: 'deepseek-flash', messages: [{ role: 'user', content: [{ type: 'image', attachment: image }] }] };
   assert.throws(() => serializeRequestWithImages(options, { representation: { kind: 'base64' }, requestImages: new Map(), maxRequestImageBytes: 1024 }, {}),
     (error) => error instanceof LlmError && error.code === 'INVALID_REQUEST' && error.message.includes('att-missing'));
+});
+
+test('attachment preparation failures are reported before any transport attempt', async () => {
+  const adapter = createDeepSeekChatAdapter({
+    connection: () => resolveChatConnection({}),
+    resolveApiKey: async () => KEY,
+    resolveRequestImages: async () => { throw new Error('invalid image target'); },
+    fetch: async () => assert.fail('attachment error must prevent dispatch'),
+  });
+  const messages = [{ role: 'user', content: [{ type: 'image', attachment: { attachmentId: 'a1' } }] }];
+  await assert.rejects(collect(adapter.stream({ ...baseOptions(), messages })), {
+    code: 'INVALID_REQUEST', message: /图片准备失败.*invalid image target/,
+  });
 });
 
 test('an image request without the attachment bridge is refused', async () => {

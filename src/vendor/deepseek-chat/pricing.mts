@@ -8,6 +8,7 @@
  */
 
 import { offloadedImageText, requestImageHandleText } from './serialize.mjs';
+import { MAX_IMAGE_BYTES } from './file-store.mjs';
 import type { ChatConnectionConfig, ChatModelConfig } from './config.mjs';
 import type { ImageAttachmentAccess, ImageAttachmentRef, ImageBlock, LlmImageRequestPrice, LlmImageRequestPricing } from './host-types.mjs';
 
@@ -171,7 +172,8 @@ export function deepSeekImageTokens(width: number, height: number): number {
 
 /** Per-route encoded-byte target for every request image. */
 export function resolveRequestImageMaxBytes(model: ChatModelConfig): number {
-  return model.imageMaxBytes ?? DEFAULT_REQUEST_IMAGE_MAX_BYTES;
+  return Math.min(model.imageTargetBytes ?? model.imageMaxBytes ?? DEFAULT_REQUEST_IMAGE_MAX_BYTES,
+    model.imageMaxBytes ?? MAX_IMAGE_BYTES, MAX_IMAGE_BYTES);
 }
 
 /**
@@ -182,7 +184,7 @@ export function resolveRequestImageMaxBytes(model: ChatModelConfig): number {
 export function resolveRequestImageTarget(
   model: ChatModelConfig,
   source: Pick<ImageAttachmentRef, 'width' | 'height'> & { width: number; height: number },
-): ProjectedDimensions & { maxBytes: number } {
+): ProjectedDimensions & { maxBytes: number; maxImageBytes: number; imageTargetBytes: number } {
   const budget = model.imagePixelBudget === 'low' ? DEFAULT_LOW_DETAIL_IMAGE_PIXEL_BUDGET : model.imagePixelBudget;
   const projected = budget === undefined
     ? deepSeekRequestImageDimensions(source.width, source.height)
@@ -190,7 +192,10 @@ export function resolveRequestImageTarget(
   const capped = Math.max(projected.width, projected.height) > REQUEST_IMAGE_MAX_DIMENSION
     ? longEdgeDimensions(source.width, source.height, REQUEST_IMAGE_MAX_DIMENSION)
     : projected;
-  return { ...capped, maxBytes: resolveRequestImageMaxBytes(model) };
+  // Older attachment stores require maxBytes. New stores split it into a hard cap and a preferred size.
+  const imageTargetBytes = resolveRequestImageMaxBytes(model);
+  const maxImageBytes = Math.min(model.imageMaxBytes ?? MAX_IMAGE_BYTES, MAX_IMAGE_BYTES);
+  return { ...capped, maxBytes: imageTargetBytes, maxImageBytes, imageTargetBytes };
 }
 
 /** Deterministic text-only substitution for a route without the image modality. */

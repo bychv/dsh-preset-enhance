@@ -1273,6 +1273,28 @@ test('images above the host per-message batch are admitted in batches instead of
   assert.equal(result.imageCount, ADMIT_IMAGE_BATCH + 3);
 });
 
+test('a failed preset image batch does not discard successful batches', async () => {
+  const data = Buffer.from('fictional').toString('base64');
+  const files = Array.from({ length: ADMIT_IMAGE_BATCH + 1 }, () => ({ kind: 'image', mediaType: 'image/png', data }));
+  const preset = { prompts: [{ identifier: 'ctx', role: 'user', contextFiles: files }] };
+  const blocks = files.map((_, index) => ({ type: PRESET_CONTEXT_BLOCK, identifier: 'ctx', index, kind: 'image', mediaType: 'image/png' }));
+  for (const allowInline of [false, true]) {
+    const result = await materializePresetContext({ preset, allowInline, messages: [{ id: 'm', role: 'user', content: blocks }], admission: {
+      admitPromptContent: async parts => {
+        if (parts.length === 1) throw new Error('attachment rejected');
+        return parts.map((_, index) => ({ type: 'image', attachment: { attachmentId: 'ref-' + index } }));
+      },
+      admitEncodedFile: async () => null,
+    } });
+    const parts = result.messages[0].content;
+    assert.equal(result.imageCount, ADMIT_IMAGE_BATCH + Number(allowInline));
+    assert.equal(parts[0].attachment.attachmentId, 'ref-0');
+    assert.equal(parts[ADMIT_IMAGE_BATCH - 1].attachment.attachmentId, 'ref-' + (ADMIT_IMAGE_BATCH - 1));
+    assert.equal(parts[ADMIT_IMAGE_BATCH]?.presetData, allowInline ? data : undefined);
+    assert.ok(result.warnings.some(warning => warning.includes('attachment rejected')));
+  }
+});
+
 test('the aggregate context budget counts base64, and a preset just under it still saves', () => {
   // The budget is measured on the stored base64 text, because that is what the 32 MiB request cap
   // counts: a decoded-byte budget would let a 24 MiB preset expand to 32 MiB and fail on the wire.

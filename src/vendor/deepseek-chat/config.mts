@@ -23,6 +23,8 @@ export interface ChatModelConfig {
   imagePixelBudget?: 'low' | number;
   /** Per-route encoded-byte target for every request image. */
   imageMaxBytes?: number;
+  /** Preferred encoding size reported by newer DSH model catalogs. */
+  imageTargetBytes?: number;
   systemPromptUpdate?: 'in-history';
 }
 

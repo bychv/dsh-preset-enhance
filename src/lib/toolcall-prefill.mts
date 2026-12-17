@@ -105,58 +105,84 @@ function sniffBase64Mime(value: string): string | null {
   return null;
 }
 
-function harvestString(value: string, images: string[]): string {
+function imagePart(url: string): JsonObject {
+  return { type: 'image_url', image_url: { url } };
+}
+
+function harvestString(value: string, images: JsonObject[]): string {
+  const standaloneImage = /^data:(image\/[\w.+-]+);base64,([A-Za-z0-9+/=\r\n]+)$/iu.exec(value.trim());
+  if (standaloneImage) {
+    const [, mime, data] = standaloneImage;
+    images.push(imagePart('data:' + mime + ';base64,' + data.replace(/\s/gu, '')));
+    return '[Image #' + images.length + ' attached]';
+  }
   const replaced = value.replace(DATA_URI_RE, match => {
-    images.push(match);
+    images.push(imagePart(match));
     return '[Image #' + images.length + ' attached]';
   });
   const compact = replaced.trim();
   const mime = sniffBase64Mime(compact);
   if (mime && B64_BODY_RE.test(compact)) {
-    images.push('data:' + mime + ';base64,' + compact);
+    images.push(imagePart('data:' + mime + ';base64,' + compact.replace(/\s/gu, '')));
     return '[Image #' + images.length + ' attached]';
   }
   return replaced;
 }
 
-function harvestImages(value: any, images: string[]): any {
+function harvestImages(value: any, images: JsonObject[]): any {
   if (Array.isArray(value)) return value.map(item => harvestImages(item, images));
   if (typeof value === 'string') return harvestString(value, images);
   if (!value || typeof value !== 'object') return value;
   if (value.type === 'image' && typeof value.data === 'string') {
-    const mime = value.mimeType || sniffBase64Mime(value.data) || 'image/png';
-    images.push('data:' + mime + ';base64,' + value.data);
+    const data = value.data.replace(/\s/gu, '');
+    const mime = value.mimeType || sniffBase64Mime(data) || 'image/png';
+    images.push(imagePart('data:' + mime + ';base64,' + data));
     return '[Image #' + images.length + ' attached]';
   }
   if (value.type === 'image_url') {
     const candidate = typeof value.image_url === 'object' ? value.image_url?.url : value.image_url;
     if (typeof candidate === 'string' && candidate.startsWith('data:image')) {
-      images.push(candidate);
+      images.push(imagePart(candidate));
       return '[Image #' + images.length + ' attached]';
     }
   }
   const output: Record<string, any> = {};
   for (const [key, item] of Object.entries(value)) {
-    if (key === 'b64_json' && typeof item === 'string' && item.length > 200) {
-      const mime = sniffBase64Mime(item) || 'image/png';
-      images.push('data:' + mime + ';base64,' + item);
-      output[key] = '[Image #' + images.length + ' attached]';
-    } else output[key] = harvestImages(item, images);
+    if (key === 'b64_json' && typeof item === 'string') {
+      const data = item.replace(/\s/gu, '');
+      const mime = sniffBase64Mime(data) ?? (B64_BODY_RE.test(data) ? 'image/png' : null);
+      if (mime && /^[A-Za-z0-9+/]+={0,2}$/u.test(data)) {
+        images.push(imagePart('data:' + mime + ';base64,' + data));
+        output[key] = '[Image #' + images.length + ' attached]';
+        continue;
+      }
+    }
+    output[key] = harvestImages(item, images);
   }
   return output;
 }
 
-function toolResultContent(content: unknown): { text: string; images: string[] } {
-  const images: string[] = [];
+function toolResultContent(content: unknown, images: JsonObject[]): string {
   let cleaned: any;
-  if (typeof content === 'string') {
+  // Retain provider-native parts only at the message boundary. Tool JSON that
+  // happens to contain a URL or a file id is still ordinary result data.
+  if (Array.isArray(content)) {
+    cleaned = content.map(part => {
+      if ((part?.type === 'file' && typeof part.file_id === 'string' && part.file_id) ||
+          (part?.type === 'image_url' && typeof part.image_url?.url === 'string' && part.image_url.url)) {
+        images.push(part);
+        return '[Image #' + images.length + ' attached]';
+      }
+      return harvestImages(part, images);
+    });
+  } else if (typeof content === 'string') {
     const compact = content.trim();
     if (compact.startsWith('{') || compact.startsWith('[')) {
       try { cleaned = harvestImages(JSON.parse(compact), images); }
       catch { cleaned = harvestString(content, images); }
     } else cleaned = harvestString(content, images);
   } else cleaned = harvestImages(content, images);
-  return { text: typeof cleaned === 'string' ? cleaned : JSON.stringify(cleaned), images };
+  return typeof cleaned === 'string' ? cleaned : JSON.stringify(cleaned);
 }
 
 function toolDefinition(tool: unknown): Record<string, any> {
@@ -248,7 +274,9 @@ export function inlineToolHistory(messages: readonly WireChatMessage[]): WireCha
         toolNames.set(String(toolCall?.id ?? ''), name);
         calls.push(renderDsmlCall(name, fn.arguments ?? '{}'));
       }
-      const content = typeof message.content === 'string' ? message.content : '';
+      const content = Array.isArray(message.content)
+        ? message.content.flatMap(part => part?.type === 'text' && typeof part.text === 'string' ? [part.text] : []).join('')
+        : typeof message.content === 'string' ? message.content : '';
       const converted = { ...message };
       delete converted.tool_calls;
       converted.content = content + (content ? '\n' : '') +
@@ -259,19 +287,18 @@ export function inlineToolHistory(messages: readonly WireChatMessage[]): WireCha
     }
     if (message?.role === 'tool') {
       const texts = [];
-      const images = [];
+      const images: JsonObject[] = [];
       while (index < messages.length && messages[index]?.role === 'tool') {
         const toolMessage = messages[index];
         const id = String(toolMessage.tool_call_id ?? '');
         const name = toolNames.get(id) ?? 'tool';
-        const result = toolResultContent(toolMessage.content ?? '');
+        const result = toolResultContent(toolMessage.content ?? '', images);
         texts.push(
           '<tool_execution_result tool_call_id="' + id + '" tool_name="' + name + '">\n' +
           '    This is the returned result of the assistant\'s preceding tool call with ID ' + id +
           '. It is not a new user request or a user-uploaded image.\n' +
-          '    ' + result.text + '\n</tool_execution_result>\n'
+          '    ' + result + '\n</tool_execution_result>\n'
         );
-        images.push(...result.images);
         index += 1;
       }
       const text = texts.join('\n\n');
@@ -279,7 +306,7 @@ export function inlineToolHistory(messages: readonly WireChatMessage[]): WireCha
         role: 'user',
         content: [
           { type: 'text', text },
-          ...images.map(url => ({ type: 'image_url', image_url: { url } })),
+          ...images,
         ],
       } : { role: 'user', content: text });
       continue;

@@ -191,6 +191,20 @@ test('unrepresentable Anthropic fields are recorded as notes', () => {
   assert.deepEqual(body.messages[1].content, [{ type: 'image_url', image_url: { url: 'https://x/y.png' } }]);
 });
 
+test('tool results keep ordered image parts and the tool id when switching from Messages to Chat', () => {
+  const { body } = messagesRequestToChat({ messages: [{ role: 'user', content: [
+    { type: 'tool_result', tool_use_id: 'read-1', content: [
+      { type: 'image', source: { type: 'file', file_id: 'file-example' } },
+      { type: 'text', text: 'compare' },
+      { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } },
+    ] },
+  ] }] });
+  assert.deepEqual(body.messages, [{ role: 'tool', tool_call_id: 'read-1', content: [
+    { type: 'file', file_id: 'file-example' }, { type: 'text', text: 'compare' },
+    { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } },
+  ] }]);
+});
+
 test('base64 and file image sources map to the host chat representations', () => {
   const { body } = messagesRequestToChat(anthropicRequest({
     messages: [{ role: 'user', content: [

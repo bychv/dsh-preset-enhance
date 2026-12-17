@@ -652,7 +652,10 @@ test('an image turn resolves through the host attachment service', async () => {
     })) { /* drain */ }
     assert.equal(readCalls.length, 1, 'the host attachment service was asked exactly once');
     assert.equal(readCalls[0].ref.attachmentId, 'a1');
-    assert.ok(readCalls[0].target && typeof readCalls[0].target === 'object', 'the read carried a size target');
+    const { maxBytes, maxImageBytes, imageTargetBytes } = readCalls[0].target;
+    assert.ok(Number.isSafeInteger(maxBytes) && maxBytes > 0, 'legacy attachment target');
+    assert.ok(Number.isSafeInteger(maxImageBytes) && Number.isSafeInteger(imageTargetBytes));
+    assert.ok(imageTargetBytes > 0 && imageTargetBytes <= maxImageBytes, 'split attachment budget');
     const parts = sent.body.messages.at(-1).content;
     const image = Array.isArray(parts) ? parts.find(part => part.type === 'image_url') : undefined;
     assert.ok(image, 'the outbound body carries an image part');

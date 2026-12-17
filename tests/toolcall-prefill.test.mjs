@@ -76,6 +76,45 @@ test('tool emulation converts definitions, native history, results and images in
   assert.deepEqual(body.tools[0].function.name, 'lookup_weather');
 });
 
+test('prefill preserves typed tool images without treating arbitrary result JSON as file references', () => {
+  const file = { type: 'file', file_id: 'file-example' };
+  const external = { type: 'image_url', image_url: { url: 'https://example.org/image', detail: 'low' } };
+  const user = { role: 'user', content: [external] };
+  const prefix = { role: 'assistant', prefix: true, content: 'continue' };
+  const rows = inlineToolHistory([user, { role: 'tool', tool_call_id: 't1', content: [
+    file, { type: 'image', data: 'AAAA', mimeType: 'image/png' }, external,
+  ] }, { role: 'tool', tool_call_id: 't2', content: JSON.stringify([file, external]) }, prefix]);
+  assert.deepEqual(rows[0], user);
+  assert.deepEqual(rows[1].content.slice(1), [file, { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } }, external]);
+  assert.match(rows[1].content[0].text, /Image #2 attached/);
+  assert.deepEqual(rows[2], prefix);
+});
+
+test('prefill preserves assistant text blocks and numbers images across parallel tool results', () => {
+  const smallPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+  const pngUrl = 'data:image/png;base64,' + smallPng;
+  const jpeg = '/9j/AAAA';
+  const rows = inlineToolHistory([
+    { role: 'assistant', content: [{ type: 'text', text: 'Checking.' }], tool_calls: [
+      { id: 't1', type: 'function', function: { name: 'read_image', arguments: '{}' } },
+      { id: 't2', type: 'function', function: { name: 'read_image', arguments: '{}' } },
+    ] },
+    { role: 'tool', tool_call_id: 't1', content: pngUrl.slice(0, 70) + '\n' + pngUrl.slice(70) },
+    { role: 'tool', tool_call_id: 't2', content: JSON.stringify({
+      jpeg: { type: 'image', data: '\n  ' + jpeg },
+      b64_json: smallPng,
+    }) },
+  ]);
+  assert.match(rows[0].content, /^Checking\.\n/);
+  assert.deepEqual(rows[1].content.slice(1).map(part => part.image_url.url), [
+    pngUrl, 'data:image/jpeg;base64,' + jpeg, pngUrl,
+  ]);
+  assert.deepEqual(rows[1].content[0].text.match(/\[Image #\d attached\]/gu), [
+    '[Image #1 attached]', '[Image #2 attached]', '[Image #3 attached]',
+  ]);
+  assert.doesNotMatch(rows[1].content[0].text, /iVBOR|\/9j\//u);
+});
+
 test('non-stream response restores prefixes and converts DSML into standard tool calls', () => {
   const dsml = DSML_CALLS_OPEN + '\n' + invoke('lookup_weather', [
     ['city', 'true', 'Shanghai'],

@@ -5,7 +5,7 @@ import { createDeepSeekChatAdapter } from '../vendor/deepseek-chat/adapter.mjs';
 import { resolveChatConnection } from '../vendor/deepseek-chat/config.mjs';
 
 test('Chat mirrors live official model settings without Messages-only policies; user overrides are live', async () => {
-  let official = [{ id: 'future', name: 'Future', contextWindow: 123456, maxTokens: 9000, inputModalities: ['text', 'image'], systemPromptUpdate: 'in-history', toolUpdate: 'addition-only' }];
+  let official = [{ id: 'future', name: 'Future', contextWindow: 123456, maxTokens: 9000, inputModalities: ['text', 'image'], imageTargetBytes: 1234567, systemPromptUpdate: 'in-history', toolUpdate: 'addition-only' }];
   let own = [];
   const entry = { options: { config: {} } };
   const ctx = { fiber: { entry }, llm: { listConfigurableProviders: () => [{ provider: 'deepseek-official', settingsNs: 'official', settingsPath: [] }] },
@@ -17,6 +17,7 @@ test('Chat mirrors live official model settings without Messages-only policies; 
   assert.equal(resolved.context.contextWindow, 123456);
   assert.equal(resolved.defaultMaxTokens, 9000);
   assert.equal(catalog.models()[0].toolUpdate, undefined);
+  assert.equal(catalog.models()[0].imageTargetBytes, 1234567);
   assert.equal(catalog.models()[0].systemPromptUpdate, undefined);
   official = [{ id: 'changed', name: 'Changed' }];
   assert.equal((await adapter.listModels('chat'))[0].id, 'changed');

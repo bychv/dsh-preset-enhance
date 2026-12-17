@@ -189,7 +189,15 @@ export class DeepSeekChatAdapter {
             if (resolveImages === undefined) {
                 throw this.fail('DeepSeek image input requires the host attachment bridge.', 'UNSUPPORTED_CONTENT');
             }
-            requestImages = await resolveImages(options, signal);
+            try {
+                requestImages = await resolveImages(options, signal);
+            }
+            catch (error) {
+                if (signal.aborted || error instanceof LlmError)
+                    throw error;
+                const detail = error instanceof Error ? error.message : '无法读取附件';
+                throw this.fail('DeepSeek 请求图片准备失败：' + detail, 'INVALID_REQUEST', { cause: error });
+            }
             imageAccess = this.dependencies.resolveImageAccess === undefined
                 ? {}
                 : { resolveImageAccess: this.dependencies.resolveImageAccess };

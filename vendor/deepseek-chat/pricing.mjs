@@ -7,6 +7,7 @@
  * Upstream is MIT licensed; Copyright (c) DeepSeek. Adapted for DSH 0.1.7-alpha.1.
  */
 import { offloadedImageText, requestImageHandleText } from './serialize.mjs';
+import { MAX_IMAGE_BYTES } from './file-store.mjs';
 /** Default bound on accumulated file-referenced image bytes per request. */
 export const DEFAULT_MAX_REQUEST_FILES_BYTES = 128 * 1024 * 1024;
 /** Provider request image-count limit. */
@@ -151,7 +152,7 @@ export function deepSeekImageTokens(width, height) {
 }
 /** Per-route encoded-byte target for every request image. */
 export function resolveRequestImageMaxBytes(model) {
-    return model.imageMaxBytes ?? DEFAULT_REQUEST_IMAGE_MAX_BYTES;
+    return Math.min(model.imageTargetBytes ?? model.imageMaxBytes ?? DEFAULT_REQUEST_IMAGE_MAX_BYTES, model.imageMaxBytes ?? MAX_IMAGE_BYTES, MAX_IMAGE_BYTES);
 }
 /**
  * Deterministic request target for one source image: the published token grid
@@ -166,7 +167,10 @@ export function resolveRequestImageTarget(model, source) {
     const capped = Math.max(projected.width, projected.height) > REQUEST_IMAGE_MAX_DIMENSION
         ? longEdgeDimensions(source.width, source.height, REQUEST_IMAGE_MAX_DIMENSION)
         : projected;
-    return { ...capped, maxBytes: resolveRequestImageMaxBytes(model) };
+    // Older attachment stores require maxBytes. New stores split it into a hard cap and a preferred size.
+    const imageTargetBytes = resolveRequestImageMaxBytes(model);
+    const maxImageBytes = Math.min(model.imageMaxBytes ?? MAX_IMAGE_BYTES, MAX_IMAGE_BYTES);
+    return { ...capped, maxBytes: imageTargetBytes, maxImageBytes, imageTargetBytes };
 }
 /** Deterministic text-only substitution for a route without the image modality. */
 export function textOnlyImageText(ref) {
