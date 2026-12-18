@@ -1049,29 +1049,85 @@ function toolCallField(source, isTemplate) {
   if (role !== 'tool') return null;
   const box = el('div', 'context-file-field');
   box.append(el('p', 'context-file-head', '虚构工具调用'));
-  box.append(el('p', 'muted', '本条按 tool 角色发出一对「调用 + 结果」；结果正文就是下面的正文。ID 由插件生成，不需要真实存在该工具。'));
-  const name = el('input');
-  const call = Array.isArray(source.tool_calls) ? source.tool_calls[0] : undefined;
-  name.value = typeof call?.name === 'string' ? call.name : '';
-  name.placeholder = '例如 get_weather';
-  const args = el('textarea');
-  args.rows = 3;
-  const raw = call?.arguments;
-  args.value = raw === undefined ? '' : typeof raw === 'string' ? raw : JSON.stringify(raw, null, 2);
-  args.placeholder = '{"city":"北京"}';
-  const write = () => {
-    if (isTemplate) templateDirty = true; else markPreset();
-    const toolName = name.value.trim();
-    if (!toolName) { delete source.tool_calls; delete source.tool_call_id; return; }
-    let parsed = '{}';
-    const text = args.value.trim();
-    if (text) { try { parsed = JSON.stringify(JSON.parse(text)); } catch { parsed = text; } }
-    source.tool_calls = [{ name: toolName, arguments: parsed }];
-    source.tool_call_id = 'self';
+  box.append(el('p', 'muted', '本条按 tool 角色发出若干「调用 + 结果」；每个调用可单独填结果，留空则用后备结果。ID 由插件生成，不需要真实存在该工具。'));
+  const touch = () => { if (isTemplate) templateDirty = true; else markPreset(); };
+  // 调用前正文：assistant 那条消息里可见的话
+  const spoken = el('textarea');
+  spoken.rows = 2;
+  spoken.value = source.call_text ?? '';
+  spoken.placeholder = 'assistant 这条消息里可见的话，可留空';
+  spoken.oninput = () => {
+    const value = spoken.value;
+    if (value.trim()) source.call_text = value; else delete source.call_text;
+    touch();
   };
-  name.oninput = write;
-  args.oninput = write;
-  box.append(field('工具名', name), field('参数（JSON）', args));
+  box.append(field('调用前正文', spoken));
+  const list = el('div', 'tool-call-list');
+  const renderRows = () => {
+    list.replaceChildren();
+    const calls = Array.isArray(source.tool_calls) ? source.tool_calls : [];
+    const results = Array.isArray(source.tool_results) ? source.tool_results : [];
+    calls.forEach((call, index) => {
+      const row = el('div', 'tool-call-row');
+      const name = el('input');
+      name.value = typeof call?.name === 'string' ? call.name : '';
+      name.placeholder = '工具名，例如 get_weather';
+      const args = el('textarea');
+      args.rows = 2;
+      const raw = call?.arguments;
+      args.value = raw === undefined ? '' : typeof raw === 'string' ? raw : JSON.stringify(raw, null, 2);
+      args.placeholder = '参数 JSON';
+      const result = el('textarea');
+      result.rows = 2;
+      result.value = typeof results[index] === 'string' ? results[index] : '';
+      result.placeholder = '该调用的结果正文（留空则用后备结果）';
+      const remove = button('删除', '移除这个调用', () => {
+        source.tool_calls = (source.tool_calls ?? []).filter((_, at) => at !== index);
+        const next = (source.tool_results ?? []).filter((_, at) => at !== index);
+        if (next.length) source.tool_results = next; else delete source.tool_results;
+        if (!source.tool_calls.length) { delete source.tool_calls; delete source.tool_results; }
+        touch();
+        renderRows();
+      });
+      const sync = () => {
+        const toolName = name.value.trim();
+        const text = args.value.trim();
+        let parsed = '{}';
+        if (text) { try { parsed = JSON.stringify(JSON.parse(text)); } catch { parsed = text; } }
+        const callsNow = Array.isArray(source.tool_calls) ? source.tool_calls : [];
+        if (!toolName) return;
+        callsNow[index] = { name: toolName, arguments: parsed };
+        source.tool_calls = callsNow;
+        source.tool_call_id = 'self';
+        const resultsNow = Array.isArray(source.tool_results) ? source.tool_results : callsNow.map(() => '');
+        resultsNow[index] = result.value;
+        if (resultsNow.some(item => item.trim())) source.tool_results = resultsNow; else delete source.tool_results;
+        touch();
+      };
+      name.oninput = sync;
+      args.oninput = sync;
+      result.oninput = sync;
+      row.append(name, args, result, remove);
+      list.append(row);
+    });
+  };
+  renderRows();
+  box.append(field('调用列表', list));
+  box.append(button('添加调用', '追加一个工具调用', () => {
+    source.tool_calls = [...(source.tool_calls ?? []), { name: '', arguments: '{}' }];
+    source.tool_call_id = 'self';
+    touch();
+    renderRows();
+  }));
+  const fallback = el('textarea');
+  fallback.rows = 2;
+  fallback.value = source.content ?? '';
+  fallback.placeholder = '未单独填写结果时使用';
+  fallback.oninput = () => {
+    if (fallback.value.trim()) source.content = fallback.value; else delete source.content;
+    touch();
+  };
+  box.append(field('后备结果（所有调用通用）', fallback));
   return box;
 }
 
@@ -1132,7 +1188,7 @@ function renderInspector() {
     if (isTemplate) { source.role = role.value; templateDirty = true; status('模板未保存', 'dirty'); }
     else {
       if (role.value === 'tool' && !Array.isArray(source.tool_calls)) { source.tool_calls = []; source.tool_call_id = 'self'; }
-      else if (role.value !== 'tool') { delete source.tool_calls; delete source.tool_call_id; }
+      else if (role.value !== 'tool') { delete source.tool_calls; delete source.tool_results; delete source.tool_call_id; delete source.call_text; }
       source.role = role.value;
       markPreset(); renderLibrary(); renderChain();
     }
@@ -1362,6 +1418,32 @@ function redactContextData(node) {
 
 let regexEditor = null;
 function renderExtras() {
+  const host = $('extras-body');
+  // 预设级字段:先渲染本插件自己的区块,再把附加功能编辑器的容器接在后面。
+  let panel = $('preset-level-fields');
+  if (!panel) {
+    panel = el('section', 'col preset-level-fields');
+    panel.id = 'preset-level-fields';
+    const head = el('div', 'col-head');
+    head.append(el('h2', '', '预设级设置'), el('span', 'en', 'PRESET'));
+    panel.append(head);
+    const prefix = el('textarea');
+    prefix.id = 'user-prefix';
+    prefix.rows = 4;
+    prefix.placeholder = '可选：例如「我的新需求如下：」';
+    prefix.value = preset?.dsh_user_prefix ?? '';
+    prefix.oninput = () => {
+      if (prefix.value.trim()) preset.dsh_user_prefix = prefix.value;
+      else delete preset.dsh_user_prefix;
+      markPreset();
+    };
+    panel.append(el('p', 'muted', '用户消息前缀：拼在每条请求最新的用户消息前面，中间自动空一行；只影响当前请求，不写入历史。'));
+    panel.append(field('前缀正文', prefix));
+    host.append(panel);
+  } else {
+    const prefix = $('user-prefix');
+    if (prefix && prefix.value !== (preset?.dsh_user_prefix ?? '')) prefix.value = preset?.dsh_user_prefix ?? '';
+  }
   regexEditor ??= globalThis.PresetRegexEditor?.mount($('extras-body'), { getPreset: () => preset, onChange: markPreset });
   regexEditor?.render();
 }

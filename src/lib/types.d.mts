@@ -195,6 +195,16 @@ export interface PresetPrompt {
    * same entry fabricates; any other value must be one of the entry's own call ids.
    */
   tool_call_id?: string;
+  /**
+   * Only for `role: 'tool'`: one result text per fabricated call, aligned with `tool_calls` by
+   * index. When present its length must match; `content` stays the fallback for every call.
+   */
+  tool_results?: string[];
+  /**
+   * Only for `role: 'tool'`: visible assistant text placed ahead of the tool-call blocks, so one
+   * assistant turn can both say something and call tools.
+   */
+  call_text?: string;
   /** Optional images/files injected with this prompt, ahead of its text. */
   contextFiles?: PresetContextFile[];
   /** Legacy single-file field; still honoured and treated as a one-element list. */
@@ -220,6 +230,11 @@ export interface PromptOrderGroup {
 
 export interface SillyTavernPreset {
   dsh_prefill_target?: 'reasoning' | 'content';
+  /**
+   * Guidance prepended to the newest user message of each request, separated by one blank line.
+   * Only the message that is last on this request carries it, so it never accumulates in history.
+   */
+  dsh_user_prefix?: string;
   dsh_spreset_tools_enabled?: boolean;
   prompts: PresetPrompt[];
   prompt_order?: PromptOrderGroup[];

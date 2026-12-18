@@ -129,6 +129,31 @@
 - 对 `tool` 条目，思考挂在**承载调用的那条 assistant 消息**上，位于 `tool_calls` 之前。
 - 对 `assistant`/`model` 条目，思考位于正文之前。
 - 会占用 prompt tokens；留空则不产出 reasoning 块。
+**多调用与逐项结果**：`tool_calls` 可以有多个调用，用 `tool_results` 按下标逐个给结果；不写则所有调用共用 `content`。
+
+```json
+{ "identifier": "multi", "role": "tool",
+  "reasoning": "要同时查两个城市。",
+  "call_text": "我同时查一下。",
+  "tool_calls": [
+    { "name": "get_weather", "arguments": { "city": "北京" } },
+    { "name": "get_weather", "arguments": { "city": "上海" } }
+  ],
+  "tool_results": ["{\"temp_c\":-2}", "{\"temp_c\":11}"],
+  "tool_call_id": "self" }
+```
+
+- `call_text`：assistant 那条消息里**可见的正文**，位于调用之前（一条消息可以既说话又调工具）。
+- `tool_results` 与 `tool_calls` **长度必须相等**，否则保存被拒（避免把结果错配给别的调用）。
+- 每个调用各自生成一条 `tool` 结果消息，与对应调用紧邻配对。
+
+**预设级：用户消息前缀**（`dsh_user_prefix`）
+
+```json
+{ "dsh_user_prefix": "我的新需求如下：", "prompts": [ ... ] }
+```
+
+拼在**每条请求最新的那条用户消息**前面，中间自动空一行。只影响当次请求的下发内容，不写回会话历史，因此不会跨轮累积。
 
 **承载上下文文件的条目角色必须是 `user`。** 宿主只接受 user 消息中的图片：Messages 协议会对其它角色的图片直接抛 `UNSUPPORTED_CONTENT` 使整轮请求失败，chat 补全适配器则把图片降级成文字占位。保存与编译都会拒绝不满足该条件的条目。
 

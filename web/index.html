@@ -73,10 +73,12 @@
   <p id="marker-note" class="muted"></p><div id="dsh-template-controls" hidden><button id="dsh-template-reset" type="button">当前模式全部恢复默认</button><div id="dsh-template-sections"></div><details data-preset-disclosure="system-macros"><summary>动态宏与段落</summary><div id="dsh-template-macros" class="dsh-template-macros"></div></details></div><label id="content-field">提示词正文<textarea id="content" rows="19" spellcheck="false"></textarea><div id="content-counter" class="field-counter"></div></label>
   <label id="reasoning-field" hidden>思考内容（reasoning）<textarea id="reasoning" rows="3" spellcheck="false" placeholder="这段会作为 reasoning_content 发给模型，位于本条正文/工具调用之前"></textarea><div id="reasoning-counter" class="field-counter"></div></label>
   <section id="tool-call-field" aria-labelledby="tool-call-title" hidden>
-  <div class="ctx-file-head"><strong id="tool-call-title">虚构工具调用</strong><span class="muted">本条按 tool 角色发出一对「调用 + 结果」，ID 自动生成</span></div>
-  <label>工具名<input id="tool-call-name" placeholder="例如 get_weather" spellcheck="false"></label>
-  <label>参数（JSON）<textarea id="tool-call-arguments" rows="3" spellcheck="false" placeholder='{"city":"北京"}'></textarea></label>
-  <p id="tool-call-hint" class="muted">结果正文使用上方「提示词正文」；不需要真实存在该工具。</p>
+  <div class="ctx-file-head"><strong id="tool-call-title">虚构工具调用</strong><span class="muted">本条按 tool 角色发出「调用 + 结果」，ID 自动生成</span></div>
+  <label id="call-text-field">调用前正文<textarea id="call-text" rows="2" spellcheck="false" placeholder="assistant 这条消息里可见的话，可留空"></textarea></label>
+  <div id="tool-call-list" class="tool-call-list"></div>
+  <div class="ctx-actions"><button type="button" id="tool-call-add">添加调用</button></div>
+  <label id="tool-fallback-field">后备结果（所有调用通用）<textarea id="tool-call-fallback" rows="2" spellcheck="false" placeholder="未单独填写结果时使用"></textarea></label>
+  <p id="tool-call-hint" class="muted">每个调用可单独填写结果；不需要真实存在该工具。</p>
   </section>
   <section id="context-file-field" aria-labelledby="ctx-file-title">
   <div class="ctx-file-head"><strong id="ctx-file-title">上下文文件</strong><span class="muted">随本条提示词一起发送的图片或文件（可选）</span><span id="ctx-file-count" class="muted"></span></div>
@@ -90,7 +92,8 @@
   </section>
   <div class="row editor-entry-bar"><button id="up" type="button">↑ 上移</button><button id="down" type="button">↓ 下移</button><label class="toggle"><input id="prompt-enabled" type="checkbox">启用条目</label><span class="editor-entry-actions"><button id="prompt-duplicate" type="button">复制条目</button><button id="prompt-delete" type="button" class="danger">删除条目</button></span></div>
   </div><details data-preset-disclosure="markers"><summary>标记变量覆盖（JSON）</summary><p class="muted">可为 charDescription、scenario、worldInfoBefore 等占位标记填入内容（留空则跳过）；填写 dshDynamicPrefill 可作为末尾动态续写前缀。</p><textarea id="markers" rows="5" spellcheck="false">{}</textarea><p id="markers-error" class="ctx-hint error" role="alert" hidden></p></details>
-  <details data-preset-disclosure="assistant-prefill"><summary>助手预填充（续写前缀）</summary><label class="switch-row"><span>预填充到思考过程（关闭则写入正文）</span><span class="switch"><input type="checkbox" id="prefix-to-reasoning" checked><span class="slider" aria-hidden="true"></span></span></label><textarea id="prefill" rows="3"></textarea><p class="muted">作为末尾 assistant 续写前缀发送，是否生效取决于模型与接口。</p></details>
+  <details data-preset-disclosure="user-prefix"><summary>用户消息前缀（引导语）</summary><p class="muted">拼在每条请求最新的用户消息前面，中间自动空一行；只在当前这条请求生效，不会写进历史。</p><textarea id="user-prefix" rows="4" spellcheck="false" placeholder="可选：例如「我的新需求如下：」"></textarea></details>
+<details data-preset-disclosure="assistant-prefill"><summary>助手预填充（续写前缀）</summary><label class="switch-row"><span>预填充到思考过程（关闭则写入正文）</span><span class="switch"><input type="checkbox" id="prefix-to-reasoning" checked><span class="slider" aria-hidden="true"></span></span></label><textarea id="prefill" rows="3"></textarea><p class="muted">作为末尾 assistant 续写前缀发送，是否生效取决于模型与接口。</p></details>
   <section class="preview"><div class="row"><h2>消息预览</h2><button id="preview-raw" type="button" disabled>原始请求 (Raw)</button><button id="preview-copy" type="button" hidden>复制原文</button></div><textarea id="input" rows="2" placeholder="可选：输入一句模拟用户消息以预览效果"></textarea><div class="row"><button id="preview" type="button" class="primary">预览当前草稿</button><button id="last" type="button">查看最近发送</button><select id="preview-requests" aria-label="选择实际请求" hidden></select></div><p class="muted">仅用于本地试算预览，不会保存草稿或修改会话变量。</p><p id="preview-note" class="muted" role="status"></p><div id="warnings"></div><div id="output"></div><div id="preview-raw-body" class="preview-raw" aria-label="原始请求 JSON 结构" hidden></div></section>
   </article></main>
 </section>

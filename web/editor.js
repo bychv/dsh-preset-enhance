@@ -226,6 +226,7 @@ function loadDraft(id) {
   $('order').value = String(binding.presetId === id && binding.characterId != null ? binding.characterId :
     preset.prompt_order.find(group => String(group.character_id) === '100001')?.character_id ?? preset.prompt_order[0].character_id);
   $('prefill').value = preset.assistant_prefill ?? '';
+  $('user-prefix').value = preset.dsh_user_prefix ?? '';
   $('prefix-to-reasoning').checked = preset.dsh_prefill_target !== 'content';
   renderRequestSettings();
   renderSPresetTools(preset);
@@ -2005,6 +2006,10 @@ function renderReasoningField(prompt) {
  * A tool entry fabricates one call and answers it. The id is never typed by the user: the compiler
  * mints it and `tool_call_id: 'self'` pairs the entry's text with it.
  */
+/**
+ * A tool entry fabricates one assistant turn carrying N calls, each answering with its own text.
+ * The id is never typed by the user: the compiler mints it and tool_call_id self pairs it.
+ */
 function renderToolCallField(prompt) {
   const field = $('tool-call-field');
   if (!field) return;
@@ -2012,24 +2017,90 @@ function renderToolCallField(prompt) {
   field.hidden = !isTool;
   renderReasoningField(prompt);
   if (!isTool) return;
-  const call = Array.isArray(prompt.tool_calls) ? prompt.tool_calls[0] : undefined;
-  $('tool-call-name').value = typeof call?.name === 'string' ? call.name : '';
-  const args = call?.arguments;
-  $('tool-call-arguments').value = args === undefined ? '' : typeof args === 'string' ? args : JSON.stringify(args, null, 2);
-  $('tool-call-hint').textContent = '结果正文使用上方「提示词正文」；ID 由插件生成，不需要真实存在该工具。';
+  $('call-text').value = prompt.call_text ?? '';
+  $('tool-call-fallback').value = prompt.content ?? '';
+  renderToolCallRows(prompt);
 }
-function writeToolCall(prompt) {
-  if (prompt.role !== 'tool') { delete prompt.tool_calls; delete prompt.tool_call_id; return; }
-  const name = $('tool-call-name').value.trim();
-  const raw = $('tool-call-arguments').value.trim();
-  if (!name) { delete prompt.tool_calls; return; }
-  let args = '{}';
-  if (raw) {
-    try { args = JSON.stringify(JSON.parse(raw)); }
-    catch { args = raw; }
+function renderToolCallRows(prompt) {
+  const list = $('tool-call-list');
+  if (!list) return;
+  list.replaceChildren();
+  const calls = Array.isArray(prompt.tool_calls) ? prompt.tool_calls : [];
+  const results = Array.isArray(prompt.tool_results) ? prompt.tool_results : [];
+  calls.forEach((call, index) => {
+    const row = document.createElement('div');
+    row.className = 'tool-call-row';
+    const name = document.createElement('input');
+    name.value = typeof call?.name === 'string' ? call.name : '';
+    name.placeholder = '工具名，例如 get_weather';
+    name.spellcheck = false;
+    const args = document.createElement('textarea');
+    args.rows = 2;
+    args.spellcheck = false;
+    args.placeholder = '参数 JSON';
+    const raw = call?.arguments;
+    args.value = raw === undefined ? '' : typeof raw === 'string' ? raw : JSON.stringify(raw);
+    const result = document.createElement('textarea');
+    result.rows = 2;
+    result.spellcheck = false;
+    result.placeholder = '该调用的结果正文（留空则用后备结果）';
+    result.value = typeof results[index] === 'string' ? results[index] : '';
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'danger';
+    remove.textContent = '删除';
+    const sync = () => {
+      const live = current();
+      if (!live || live.role !== 'tool') return;
+      writeToolCalls(live);
+      markDirty();
+    };
+    name.oninput = sync;
+    args.oninput = sync;
+    result.oninput = sync;
+    remove.onclick = () => {
+      const live = current();
+      if (!live) return;
+      const nextCalls = (live.tool_calls ?? []).filter((_, at) => at !== index);
+      const nextResults = (live.tool_results ?? []).filter((_, at) => at !== index);
+      live.tool_calls = nextCalls;
+      if (nextResults.length) live.tool_results = nextResults; else delete live.tool_results;
+      markDirty();
+      renderToolCallRows(live);
+    };
+    row.append(name, args, result, remove);
+    list.append(row);
+  });
+}
+/** Read the editor rows back into the entry; empty tool names are dropped, not kept as blanks. */
+function writeToolCalls(prompt) {
+  if (prompt.role !== 'tool') { delete prompt.tool_calls; delete prompt.tool_results; delete prompt.tool_call_id; delete prompt.call_text; return; }
+  const rows = [...document.querySelectorAll('#tool-call-list .tool-call-row')];
+  const calls = [];
+  const results = [];
+  let anyResult = false;
+  for (const row of rows) {
+    const fields = row.querySelectorAll('input, textarea');
+    const toolName = fields[0].value.trim();
+    if (!toolName) continue;
+    const rawArgs = fields[1].value.trim();
+    let parsed = '{}';
+    if (rawArgs) { try { parsed = JSON.stringify(JSON.parse(rawArgs)); } catch { parsed = rawArgs; } }
+    calls.push({ name: toolName, arguments: parsed });
+    const text = fields[2].value;
+    results.push(text);
+    if (text.trim()) anyResult = true;
   }
-  prompt.tool_calls = [{ name, arguments: args }];
+  if (calls.length === 0) { delete prompt.tool_calls; delete prompt.tool_results; }
+  else {
+    prompt.tool_calls = calls;
+    if (anyResult) prompt.tool_results = results; else delete prompt.tool_results;
+  }
   prompt.tool_call_id = 'self';
+  const callText = $('call-text').value;
+  if (callText.trim()) prompt.call_text = callText; else delete prompt.call_text;
+  const fallback = $('tool-call-fallback').value;
+  if (fallback.trim()) prompt.content = fallback;
 }
 function renderEditor() {
   pluginTemplatePanel?.render();
@@ -2431,11 +2502,18 @@ $('reasoning').oninput = () => {
   $('reasoning-counter').textContent = value.length + ' 字符';
   markDirty();
 };
-for (const id of ['tool-call-name', 'tool-call-arguments']) {
+$('tool-call-add').onclick = () => {
+  const prompt = current();
+  if (!prompt || prompt.role !== 'tool') return;
+  prompt.tool_calls = [...(prompt.tool_calls ?? []), { name: '', arguments: '{}' }];
+  markDirty();
+  renderToolCallRows(prompt);
+};
+for (const id of ['call-text', 'tool-call-fallback']) {
   $(id).oninput = () => {
     const prompt = current();
     if (!prompt || prompt.role !== 'tool') return;
-    writeToolCall(prompt);
+    writeToolCalls(prompt);
     markDirty();
   };
 }
@@ -2462,7 +2540,7 @@ for (const [id, key, numeric] of [
       // Switching into `tool` seeds the pairing fields; switching out drops them.
       const edited = current();
       if (edited.role === 'tool' && !Array.isArray(edited.tool_calls)) { edited.tool_calls = []; edited.tool_call_id = 'self'; }
-      else if (edited.role !== 'tool') { delete edited.tool_calls; delete edited.tool_call_id; }
+      else if (edited.role !== 'tool') { delete edited.tool_calls; delete edited.tool_results; delete edited.tool_call_id; delete edited.call_text; }
       renderToolCallField(edited);
     }
     markDirty();
@@ -2548,6 +2626,12 @@ $('order').onchange = () => {
 };
 $('search').oninput = renderList;
 $('name').oninput = markDirty;
+$('user-prefix').oninput = () => {
+  const value = $('user-prefix').value;
+  if (value.trim()) preset.dsh_user_prefix = value;
+  else delete preset.dsh_user_prefix;
+  markDirty();
+};
 $('prefill').oninput = () => {
   preset.assistant_prefill = $('prefill').value;
   markDirty();

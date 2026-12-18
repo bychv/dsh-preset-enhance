@@ -1211,6 +1211,62 @@ test('preset context files are admitted through the host attachment service', as
   assert.deepEqual(inline.warnings, []);
 });
 
+test('each fabricated call answers with its own result, and the calling turn can speak', () => {
+  const preset = {
+    prompts: [{
+      identifier: 'multi', role: 'tool', content: 'fallback',
+      reasoning: '要查两个城市。', call_text: '我同时查一下。',
+      tool_calls: [
+        { name: 'get_weather', arguments: { city: '北京' } },
+        { name: 'get_weather', arguments: { city: '上海' } },
+      ],
+      tool_results: ['{"temp_c":-2}', '{"temp_c":11}'],
+      tool_call_id: 'self',
+    }],
+    prompt_order: [{ character_id: 100001, order: [{ identifier: 'multi', enabled: true }] }],
+  };
+  validatePreset(preset);
+  const compiled = compilePreset(preset, [msg('u1', 'user', '对比两市')], { characterId: 100001 });
+  const call = compiled.messages.find(message => message.content.some(block => block.type === 'tool-call'));
+  // One assistant turn: thinking, spoken text, then both calls.
+  assert.deepEqual(call.content.map(block => block.type), ['reasoning', 'text', 'tool-call', 'tool-call']);
+  assert.equal(call.content[1].text, '我同时查一下。');
+  const results = compiled.messages.filter(message => message.role === 'tool');
+  assert.equal(results.length, 2, 'one tool message per call');
+  assert.deepEqual(results.map(message => message.content[0].text), ['{"temp_c":-2}', '{"temp_c":11}']);
+  const callIds = call.content.filter(block => block.type === 'tool-call').map(block => block.id);
+  assert.deepEqual(results.map(message => message.toolCallId), callIds, 'each result answers its own call');
+
+  // Without tool_results every call reuses the shared body (unchanged behaviour).
+  const shared = compilePreset({ ...preset, prompts: [{ ...preset.prompts[0], tool_results: undefined, content: 'same' }] },
+    [msg('u1', 'user', 'x')], { characterId: 100001 });
+  assert.deepEqual(shared.messages.filter(message => message.role === 'tool').map(message => message.content[0].text), ['same', 'same']);
+
+  // A mismatched list is refused rather than silently mislabelled.
+  assert.throws(() => validatePreset({ prompts: [{
+    identifier: 'bad', role: 'tool', tool_calls: [{ name: 'a' }, { name: 'b' }], tool_results: ['only-one'],
+  }] }), /必须一一对应/);
+  assert.throws(() => validatePreset({ prompts: [{ identifier: 'bad', role: 'tool', tool_calls: [{ name: 'a' }], tool_results: [1] }] }), /必须是文本数组/);
+});
+
+test('preset user prefix merges into the newest user message only', () => {
+  const history = [
+    msg('u1', 'user', 'older turn'),
+    msg('a1', 'assistant', 'reply'),
+    msg('u2', 'user', 'current turn'),
+  ];
+  const preset = { dsh_user_prefix: '需求如下：', prompts: [{ identifier: 'chatHistory', marker: true, role: 'user' }],
+    prompt_order: [{ character_id: 100001, order: [{ identifier: 'chatHistory', enabled: true }] }] };
+  validatePreset(preset);
+  const compiled = compilePreset(preset, history, { characterId: 100001 });
+  const userRows = compiled.messages.filter(message => message.role === 'user');
+  assert.equal(userRows.at(-1).content[0].text, '需求如下：\n\ncurrent turn', 'merged with a blank line');
+  assert.equal(userRows[0].content[0].text, 'older turn', 'earlier turns are untouched');
+  // The source history is not mutated, so a later request cannot accumulate the prefix.
+  assert.equal(history[2].content[0].text, 'current turn');
+  assert.throws(() => validatePreset({ ...preset, dsh_user_prefix: 5 }), /dsh_user_prefix 必须是文本/);
+});
+
 test('reasoning is emitted ahead of the message it belongs to', () => {
   const call = {
     identifier: 'lookup', role: 'tool', content: '{"temp":21}',
