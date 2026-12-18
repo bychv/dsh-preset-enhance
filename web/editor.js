@@ -1987,6 +1987,35 @@ function syncPositionFields(fixed, dynamicPrefill) {
   $('priority').disabled = disabled;
   $('depth-fields')?.classList?.toggle?.('is-inactive', disabled);
 }
+/**
+ * A tool entry fabricates one call and answers it. The id is never typed by the user: the compiler
+ * mints it and `tool_call_id: 'self'` pairs the entry's text with it.
+ */
+function renderToolCallField(prompt) {
+  const field = $('tool-call-field');
+  if (!field) return;
+  const isTool = prompt?.role === 'tool';
+  field.hidden = !isTool;
+  if (!isTool) return;
+  const call = Array.isArray(prompt.tool_calls) ? prompt.tool_calls[0] : undefined;
+  $('tool-call-name').value = typeof call?.name === 'string' ? call.name : '';
+  const args = call?.arguments;
+  $('tool-call-arguments').value = args === undefined ? '' : typeof args === 'string' ? args : JSON.stringify(args, null, 2);
+  $('tool-call-hint').textContent = '结果正文使用上方「提示词正文」；ID 由插件生成，不需要真实存在该工具。';
+}
+function writeToolCall(prompt) {
+  if (prompt.role !== 'tool') { delete prompt.tool_calls; delete prompt.tool_call_id; return; }
+  const name = $('tool-call-name').value.trim();
+  const raw = $('tool-call-arguments').value.trim();
+  if (!name) { delete prompt.tool_calls; return; }
+  let args = '{}';
+  if (raw) {
+    try { args = JSON.stringify(JSON.parse(raw)); }
+    catch { args = raw; }
+  }
+  prompt.tool_calls = [{ name, arguments: args }];
+  prompt.tool_call_id = 'self';
+}
 function renderEditor() {
   pluginTemplatePanel?.render();
   const prompt = current();
@@ -1998,6 +2027,7 @@ function renderEditor() {
   const used = fixed || !!item;
   $('prompt-name').value = prompt.name ?? '';
   $('role').value = prompt.role ?? 'system';
+  renderToolCallField(prompt);
   $('position').value = prompt.injection_position ?? 0;
   $('depth').value = prompt.injection_depth ?? 4;
   $('priority').value = prompt.injection_order ?? 100;
@@ -2377,6 +2407,14 @@ const isFileDrag = event => Array.from(event.dataTransfer?.types ?? []).includes
 document.addEventListener('dragover', event => { if (isFileDrag(event)) event.preventDefault(); });
 document.addEventListener('drop', event => { if (isFileDrag(event)) event.preventDefault(); });
 
+for (const id of ['tool-call-name', 'tool-call-arguments']) {
+  $(id).oninput = () => {
+    const prompt = current();
+    if (!prompt || prompt.role !== 'tool') return;
+    writeToolCall(prompt);
+    markDirty();
+  };
+}
 for (const [id, key, numeric] of [
   ['prompt-name', 'name'], ['role', 'role'], ['position', 'injection_position', true],
   ['depth', 'injection_depth', true], ['priority', 'injection_order', true], ['content', 'content'],
@@ -2396,6 +2434,13 @@ for (const [id, key, numeric] of [
     current()[key] = numeric ? Number($(id).value) : $(id).value;
     if (id === 'position') syncPositionFields(false, isDynamicPrefill(selectedPrompt));
     if (id === 'content') updateContentCounter($(id).value);
+    if (id === 'role') {
+      // Switching into `tool` seeds the pairing fields; switching out drops them.
+      const edited = current();
+      if (edited.role === 'tool' && !Array.isArray(edited.tool_calls)) { edited.tool_calls = []; edited.tool_call_id = 'self'; }
+      else if (edited.role !== 'tool') { delete edited.tool_calls; delete edited.tool_call_id; }
+      renderToolCallField(edited);
+    }
     markDirty();
     if (id === 'prompt-name' || id === 'role') renderList();
   };

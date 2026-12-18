@@ -152,7 +152,7 @@ export interface RegexScriptPlan {
 
 /* ------------------------------------------------------------------ preset */
 
-export type PresetRole = 'system' | 'user' | 'assistant' | 'model';
+export type PresetRole = 'system' | 'user' | 'assistant' | 'model' | 'tool';
 
 /**
  * One context file a preset prompt carries. Bytes reach the request either from an
@@ -179,6 +179,16 @@ export interface PresetPrompt {
   name?: string;
   content?: string;
   role?: PresetRole;
+  /**
+   * Only for `role: 'tool'`: the fabricated call(s) this entry emits. The compiler mints the ids and
+   * pairs them with the entry's text, so the reset works without touching a real tool.
+   */
+  tool_calls?: { name: string; arguments?: string | Record<string, unknown>; id?: string }[];
+  /**
+   * Only for `role: 'tool'`: which call the text answers. `"self"` (or empty) means the call this
+   * same entry fabricates; any other value must be one of the entry's own call ids.
+   */
+  tool_call_id?: string;
   /** Optional images/files injected with this prompt, ahead of its text. */
   contextFiles?: PresetContextFile[];
   /** Legacy single-file field; still honoured and treated as a one-element list. */

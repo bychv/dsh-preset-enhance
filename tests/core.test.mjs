@@ -1211,6 +1211,40 @@ test('preset context files are admitted through the host attachment service', as
   assert.deepEqual(inline.warnings, []);
 });
 
+test('a tool entry fabricates a call and answers it with a compiler-minted id', () => {
+  const history = [msg('h1', 'user', '查天气')];
+  const preset = {
+    prompts: [
+      { identifier: 'chatHistory', marker: true, role: 'user' },
+      { identifier: 'lookup', role: 'tool', content: '{"temp":21}', tool_calls: [{ name: 'get_weather', arguments: { city: '北京' } }], tool_call_id: 'self' },
+    ],
+    prompt_order: [{ character_id: 100001, order: [
+      { identifier: 'chatHistory', enabled: true }, { identifier: 'lookup', enabled: true },
+    ] }],
+  };
+  validatePreset(preset);
+  const compiled = compilePreset(preset, history, { characterId: 100001 });
+  const call = compiled.messages.find(message => message.content.some(block => block.type === 'tool-call'));
+  const result = compiled.messages.find(message => message.role === 'tool');
+  assert.equal(call.role, 'assistant', 'the call is a normal assistant turn');
+  assert.equal(result.toolCallId, call.content.find(block => block.type === 'tool-call').id, 'the result answers that exact call');
+  assert.equal(compiled.messages.indexOf(result), compiled.messages.indexOf(call) + 1, 'a tool result directly follows its call');
+  assert.equal(JSON.parse(call.content.find(block => block.type === 'tool-call').arguments).city, '北京', 'object arguments are serialized');
+  assert.equal(result.content[0].text, '{"temp":21}');
+  // The same preset + seed must produce the same id, so a retried request keeps its pairing.
+  const again = compilePreset(preset, history, { characterId: 100001 });
+  assert.equal(again.messages.find(message => message.role === 'tool').toolCallId, result.toolCallId);
+
+  // Shape errors are refused instead of reaching the wire as an unpaired result.
+  assert.throws(() => validatePreset({ prompts: [{ identifier: 't', role: 'tool', content: 'x' }] }), /需要 tool_calls/);
+  assert.throws(() => validatePreset({ prompts: [{ identifier: 't', role: 'tool', marker: true, tool_calls: [{ name: 'a' }] }] }), /不能是标记条目/);
+  assert.throws(() => validatePreset({ prompts: [{ identifier: 't', role: 'tool', content: 'x',
+    tool_calls: [{ name: 'a', id: 'c1' }], tool_call_id: 'nope' }] }), /不匹配/);
+  // Context files stay user-only, so a tool entry cannot smuggle an image into a result turn.
+  assert.throws(() => validatePreset({ prompts: [{ identifier: 't', role: 'tool', content: 'x',
+    tool_calls: [{ name: 'a' }], contextFiles: [{ kind: 'image', mediaType: 'image/png', data: 'AAAA' }] }] }), /角色必须是 user/);
+});
+
 test('image admission preserves reasoning and tool blocks and counts only admitted files', async () => {
   const data = Buffer.from('fictional').toString('base64');
   const preset = { prompts: [{ identifier: 'ctx', role: 'user', contextFiles: [

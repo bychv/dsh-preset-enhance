@@ -1,8 +1,8 @@
 const $ = id => document.getElementById(id);
 const sessionId = new URLSearchParams(location.search).get('sessionId') || '';
 // The compiler's whitelist: role values it accepts, and the marker identifiers it fills in.
-const ROLES = [['system', 'System'], ['user', 'User'], ['assistant', 'Assistant'], ['model', 'Model']];
-const ROLE_LABEL = { system: 'SYSTEM', user: 'USER', assistant: 'ASSISTANT', model: 'MODEL' };
+const ROLES = [['system', 'System'], ['user', 'User'], ['assistant', 'Assistant'], ['model', 'Model'], ['tool', 'Tool']];
+const ROLE_LABEL = { system: 'SYSTEM', user: 'USER', assistant: 'ASSISTANT', model: 'MODEL', tool: 'TOOL' };
 const ROLE_NAME = Object.fromEntries(ROLES);
 const QUICK_ROLES = [['system', '系统'], ['user', '用户'], ['assistant', '助手']];
 const ICONS = {
@@ -1015,6 +1015,41 @@ function contextFileEditor(source, textarea) {
   return wrap;
 }
 
+/**
+ * A `tool` entry fabricates one call and answers it. The user types only the tool name and its
+ * arguments; the compiler mints the id, and `tool_call_id: 'self'` pairs the entry's text with it.
+ */
+function toolCallField(source, isTemplate) {
+  const role = isTemplate ? 'system' : source?.role;
+  if (role !== 'tool') return null;
+  const box = el('div', 'context-file-field');
+  box.append(el('p', 'context-file-head', '虚构工具调用'));
+  box.append(el('p', 'muted', '本条按 tool 角色发出一对「调用 + 结果」；结果正文就是下面的正文。ID 由插件生成，不需要真实存在该工具。'));
+  const name = el('input');
+  const call = Array.isArray(source.tool_calls) ? source.tool_calls[0] : undefined;
+  name.value = typeof call?.name === 'string' ? call.name : '';
+  name.placeholder = '例如 get_weather';
+  const args = el('textarea');
+  args.rows = 3;
+  const raw = call?.arguments;
+  args.value = raw === undefined ? '' : typeof raw === 'string' ? raw : JSON.stringify(raw, null, 2);
+  args.placeholder = '{"city":"北京"}';
+  const write = () => {
+    if (isTemplate) templateDirty = true; else markPreset();
+    const toolName = name.value.trim();
+    if (!toolName) { delete source.tool_calls; delete source.tool_call_id; return; }
+    let parsed = '{}';
+    const text = args.value.trim();
+    if (text) { try { parsed = JSON.stringify(JSON.parse(text)); } catch { parsed = text; } }
+    source.tool_calls = [{ name: toolName, arguments: parsed }];
+    source.tool_call_id = 'self';
+  };
+  name.oninput = write;
+  args.oninput = write;
+  box.append(field('工具名', name), field('参数（JSON）', args));
+  return box;
+}
+
 function renderInspector() {
   const body = $('inspector-body');
   body.replaceChildren();
@@ -1070,11 +1105,19 @@ function renderInspector() {
   role.onchange = () => {
     if (!isTemplate && roleReadOnlyReason(source)) return;
     if (isTemplate) { source.role = role.value; templateDirty = true; status('模板未保存', 'dirty'); }
-    else { source.role = role.value; markPreset(); renderLibrary(); renderChain(); }
+    else {
+      if (role.value === 'tool' && !Array.isArray(source.tool_calls)) { source.tool_calls = []; source.tool_call_id = 'self'; }
+      else if (role.value !== 'tool') { delete source.tool_calls; delete source.tool_call_id; }
+      source.role = role.value;
+      markPreset(); renderLibrary(); renderChain();
+    }
+    renderInspector();
   };
   body.append(field('角色', role));
   role.disabled = !isTemplate && !!roleReadOnlyReason(source);
   if (role.disabled) role.title = roleReadOnlyReason(source);
+  const toolField = toolCallField(source, isTemplate);
+  if (toolField) body.append(toolField);
 
   const position = isTemplate ? (source.injectionPosition === 1 ? 1 : 0) : (source.injection_position === 1 ? 1 : 0);
   const segmentRow = el('div', 'segment');
