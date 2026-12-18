@@ -86,6 +86,14 @@ export function validatePreset(preset: unknown): SillyTavernPreset {
     if (contextFilesOf(p as never).length > 0 && p.role !== 'user') {
       throw new Error('提示词 ' + String(p.identifier) + ' 带上下文文件，角色必须是 user：宿主只接受 user 消息中的图片');
     }
+    // Thinking only exists on assistant turns: a system/user row carrying respecting_content would
+    // be rejected by the provider, and a tool row's thinking belongs to its call message.
+    if (p.reasoning !== undefined) {
+      if (typeof p.reasoning !== 'string') throw new Error('提示词 ' + String(p.identifier) + ' 的 reasoning 必须是文本');
+      if (p.reasoning.trim() && !['assistant', 'model', 'tool'].includes(String(p.role ?? ''))) {
+        throw new Error('提示词 ' + String(p.identifier) + ' 有 reasoning，角色必须是 assistant、model 或 tool');
+      }
+    }
     // A tool message is a result, never a request: it needs the id of the call it answers, and it
     // has to sit exactly where that call happened. Both are checked by the compiler, which knows
     // the final order; here only the entries that can never satisfy them are refused.
@@ -277,9 +285,12 @@ export function compilePreset(preset: SillyTavernPreset, history: HostMessage[] 
       const ids = calls.map((call, index) => call.id || toolCallIdFor(p.identifier, index) + ':' + (options.seed ?? 'preview'));
       const answered = answers === SELF_TOOL_CALL_ID || !answers ? ids : [answers];
       const pair: HostMessage[] = [];
-      if (calls.length > 0) {
+      if (calls.length > 0 || (p.reasoning ?? '').trim()) {
+        // Thinking must ride on the assistant turn that carries the call: the wire field is
+        // `reasoning_content` on that row, and the serializer maps a reasoning block onto it.
+        const thinking = (p.reasoning ?? '').trim() ? [{ type: 'reasoning', text: p.reasoning } as unknown] : [];
         pair.push({ id: `preset:${options.seed ?? 'preview'}:${p.identifier}:call`, role: 'assistant',
-          content: calls.map((call, index) => ({ type: 'tool-call', id: ids[index], name: call.name, arguments: call.arguments } as unknown)) as HostMessage['content'],
+          content: [...thinking, ...calls.map((call, index) => ({ type: 'tool-call', id: ids[index], name: call.name, arguments: call.arguments } as unknown))] as HostMessage['content'],
           source: { kind: 'plugin', plugin: 'dsh-preset-enhance' } });
       }
       if (rendered.trim() && answered.length > 0) {
@@ -302,6 +313,8 @@ export function compilePreset(preset: SillyTavernPreset, history: HostMessage[] 
     // The bytes stay in the preset; the compiled block carries identity only, so a cached
     // per-session result never duplicates them. The request path materializes it.
     const blocks: { type: string; text?: string; identifier?: string; index?: number; kind?: string; mediaType?: string; name?: string }[] = [];
+    // Only assistant turns can carry thinking; validation rejects anything else.
+    if ((p.reasoning ?? '').trim() && (role === 'assistant')) blocks.push({ type: 'reasoning', text: p.reasoning });
     if (rendered.trim()) blocks.push({ type: 'text', text: rendered });
     // One identity block per file, in declaration order; the request path resolves them by index.
     contextFiles.forEach((contextFile, index) => {

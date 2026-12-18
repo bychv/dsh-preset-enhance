@@ -1988,6 +1988,20 @@ function syncPositionFields(fixed, dynamicPrefill) {
   $('depth-fields')?.classList?.toggle?.('is-inactive', disabled);
 }
 /**
+ * Thinking that precedes this entry's message. It reaches the wire as DeepSeek's
+ * `reasoning_content`, so only the roles that can carry it expose the field.
+ */
+function renderReasoningField(prompt) {
+  const field = $('reasoning-field');
+  if (!field) return;
+  const allowed = ['assistant', 'model', 'tool'].includes(prompt?.role ?? '');
+  field.hidden = !allowed;
+  if (!allowed) return;
+  $('reasoning').value = prompt.reasoning ?? '';
+  $('reasoning-counter').textContent = $('reasoning').value.length + ' 字符';
+}
+
+/**
  * A tool entry fabricates one call and answers it. The id is never typed by the user: the compiler
  * mints it and `tool_call_id: 'self'` pairs the entry's text with it.
  */
@@ -1996,6 +2010,7 @@ function renderToolCallField(prompt) {
   if (!field) return;
   const isTool = prompt?.role === 'tool';
   field.hidden = !isTool;
+  renderReasoningField(prompt);
   if (!isTool) return;
   const call = Array.isArray(prompt.tool_calls) ? prompt.tool_calls[0] : undefined;
   $('tool-call-name').value = typeof call?.name === 'string' ? call.name : '';
@@ -2407,6 +2422,15 @@ const isFileDrag = event => Array.from(event.dataTransfer?.types ?? []).includes
 document.addEventListener('dragover', event => { if (isFileDrag(event)) event.preventDefault(); });
 document.addEventListener('drop', event => { if (isFileDrag(event)) event.preventDefault(); });
 
+$('reasoning').oninput = () => {
+  const prompt = current();
+  if (!prompt) return;
+  const value = $('reasoning').value;
+  if (value.trim()) prompt.reasoning = value;
+  else delete prompt.reasoning;
+  $('reasoning-counter').textContent = value.length + ' 字符';
+  markDirty();
+};
 for (const id of ['tool-call-name', 'tool-call-arguments']) {
   $(id).oninput = () => {
     const prompt = current();

@@ -180,6 +180,12 @@ export interface PresetPrompt {
   content?: string;
   role?: PresetRole;
   /**
+   * Thinking text emitted ahead of this entry's message. Reaches the wire as DeepSeek's
+   * `reasoning_content`; allowed on assistant/model entries and on tool entries, where it is the
+   * thinking that preceded the fabricated call. Counts towards prompt tokens.
+   */
+  reasoning?: string;
+  /**
    * Only for `role: 'tool'`: the fabricated call(s) this entry emits. The compiler mints the ids and
    * pairs them with the entry's text, so the reset works without touching a real tool.
    */

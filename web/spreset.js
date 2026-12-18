@@ -1019,6 +1019,31 @@ function contextFileEditor(source, textarea) {
  * A `tool` entry fabricates one call and answers it. The user types only the tool name and its
  * arguments; the compiler mints the id, and `tool_call_id: 'self'` pairs the entry's text with it.
  */
+/**
+ * Thinking that precedes this entry's message; reaches the wire as DeepSeek's `reasoning_content`.
+ * Only roles that can carry it get the field.
+ */
+function reasoningField(source, isTemplate) {
+  const role = isTemplate ? 'system' : source?.role;
+  if (!['assistant', 'model', 'tool'].includes(role ?? '')) return null;
+  const box = el('div', 'context-file-field');
+  box.append(el('p', 'context-file-head', '思考内容（reasoning）'));
+  box.append(el('p', 'muted', '会作为 reasoning_content 放在本条正文/工具调用之前发给模型；计入 prompt tokens。'));
+  const area = el('textarea');
+  area.rows = 3;
+  area.value = source.reasoning ?? '';
+  area.placeholder = '例如：用户想知道天气，需要先调用 get_weather 拿实时数据。';
+  area.spellcheck = false;
+  area.oninput = () => {
+    const value = area.value;
+    if (value.trim()) source.reasoning = value;
+    else delete source.reasoning;
+    if (isTemplate) templateDirty = true; else markPreset();
+  };
+  box.append(field('思考正文', area));
+  return box;
+}
+
 function toolCallField(source, isTemplate) {
   const role = isTemplate ? 'system' : source?.role;
   if (role !== 'tool') return null;
@@ -1116,6 +1141,8 @@ function renderInspector() {
   body.append(field('角色', role));
   role.disabled = !isTemplate && !!roleReadOnlyReason(source);
   if (role.disabled) role.title = roleReadOnlyReason(source);
+  const thinking = reasoningField(source, isTemplate);
+  if (thinking) body.append(thinking);
   const toolField = toolCallField(source, isTemplate);
   if (toolField) body.append(toolField);
 

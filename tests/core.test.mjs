@@ -1211,6 +1211,33 @@ test('preset context files are admitted through the host attachment service', as
   assert.deepEqual(inline.warnings, []);
 });
 
+test('reasoning is emitted ahead of the message it belongs to', () => {
+  const call = {
+    identifier: 'lookup', role: 'tool', content: '{"temp":21}',
+    reasoning: '用户问天气，先调用工具。',
+    tool_calls: [{ name: 'get_weather', arguments: '{ }' }], tool_call_id: 'self',
+  };
+  validatePreset({ prompts: [call] });
+  const compiled = compilePreset({ prompts: [call], prompt_order: [{ character_id: 100001, order: [{ identifier: 'lookup', enabled: true }] }] }, [], { characterId: 100001 });
+  const assistant = compiled.messages.find(message => message.role === 'assistant');
+  // Thinking must ride on the assistant turn that owns the call, ahead of the tool-call block.
+  assert.deepEqual(assistant.content.map(block => block.type), ['reasoning', 'tool-call']);
+  assert.equal(assistant.content[0].text, '用户问天气，先调用工具。');
+
+  // A plain assistant entry gets thinking ahead of its text.
+  const plain = compilePreset({
+    prompts: [{ identifier: 'a', role: 'assistant', content: '好的', reasoning: '先想想。' }],
+    prompt_order: [{ character_id: 100001, order: [{ identifier: 'a', enabled: true }] }],
+  }, [], { characterId: 100001 });
+  const row = plain.messages.find(message => message.role === 'assistant');
+  assert.deepEqual(row.content.map(block => block.type), ['reasoning', 'text']);
+
+  // Thinking on a role that cannot carry it is refused rather than silently dropped.
+  assert.throws(() => validatePreset({ prompts: [{ identifier: 's', role: 'system', content: 'x', reasoning: 't' }] }), /角色必须是 assistant、model 或 tool/);
+  assert.throws(() => validatePreset({ prompts: [{ identifier: 'u', role: 'user', content: 'x', reasoning: 't' }] }), /角色必须是 assistant、model 或 tool/);
+  assert.throws(() => validatePreset({ prompts: [{ identifier: 'a', role: 'assistant', content: 'x', reasoning: 5 }] }), /reasoning 必须是文本/);
+});
+
 test('a tool entry fabricates a call and answers it with a compiler-minted id', () => {
   const history = [msg('h1', 'user', '查天气')];
   const preset = {

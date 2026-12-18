@@ -117,6 +117,19 @@
 - 条目文本（`content`）就是工具结果正文；为空则不产出结果消息。
 - `tool` 条目不能是标记条目，也不能携带上下文文件（工具结果里放图宿主不支持，规则同 user-only）。
 
+**思考内容（`reasoning`）**：可选文本字段，发出时变成模型的 `reasoning_content`，位于本条消息之前。只允许 `assistant`、`model`、`tool` 角色：
+
+```json
+{ "identifier": "lookup", "role": "tool",
+  "reasoning": "用户问北京天气，需要先调用 get_weather。",
+  "tool_calls": [{ "name": "get_weather", "arguments": { "city": "北京" } }],
+  "tool_call_id": "self", "content": "{\"temp_c\": -2}" }
+```
+
+- 对 `tool` 条目，思考挂在**承载调用的那条 assistant 消息**上，位于 `tool_calls` 之前。
+- 对 `assistant`/`model` 条目，思考位于正文之前。
+- 会占用 prompt tokens；留空则不产出 reasoning 块。
+
 **承载上下文文件的条目角色必须是 `user`。** 宿主只接受 user 消息中的图片：Messages 协议会对其它角色的图片直接抛 `UNSUPPORTED_CONTENT` 使整轮请求失败，chat 补全适配器则把图片降级成文字占位。保存与编译都会拒绝不满足该条件的条目。
 
 - `kind`：`image` 或 `file`
