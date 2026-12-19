@@ -9,7 +9,8 @@ import { parseArgs } from 'node:util';
 const repo = 'bychv/dsh-preset-enhance';
 const registry = 'https://registry.npmjs.org';
 const packages = ['packages/display-regex', '.'];
-const manifests = [...packages, 'packages/bundle'].map(dir => join(dir, 'package.json'));
+// Keep Git's repository-relative, forward-slash paths on every platform.
+const manifests = ['packages/display-regex/package.json', 'package.json', 'packages/bundle/package.json'];
 const read = (file: string) => readFileSync(file, 'utf8');
 const sha = (bytes: Uint8Array) => createHash('sha512').update(bytes).digest('base64');
 function check(value: unknown, message: string): asserts value {
