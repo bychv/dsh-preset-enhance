@@ -26,6 +26,23 @@ node tests/fixtures/protocol-server.mjs
 - **分段编辑模块**：相关路由为 `/preset-enhance/dsh-template-editor.js`、`/preset-enhance/regex/dsh-template-source.mjs` 和 `/preset-enhance/regex/macros.mjs`。模块缺失时入口应继续加载预设，仅在 DSH 模板编辑区提示错误。检查时使用当前测试槽位及其 Web 认证，勿将登录凭证写入文档。
 - **定向回归**：系统模板回归入口为 `node --test tests/dsh-assembly.test.mjs tests/dsh-system-template.test.mjs tests/regex-ui.test.mjs tests/preset-package.test.mjs`；历史验证与浏览器检查边界见[系统模板验证](testing/2026-10-28-SYSTEM_TEMPLATE_SECTIONS.md)。
 
+## 双包发版
+
+从目标分支运行，需 Node.js 22.19+、npm、Git 和已登录的 GitHub CLI。以下版本仅作示例。
+
+```powershell
+npm run release -- 0.3.8-rc.3
+npm run release -- 0.3.8-rc.3 --publish
+```
+
+第一条命令临时同步三个 manifest、精确依赖和 README 版本，运行验证与双包打包，结束后恢复版本文件。需要验证 DSH 时可追加 `--sandbox <槽位的 app/node_modules 路径>`。构建产物照常更新。
+
+查看 `.test-data/release/v0.3.8-rc.3/changes.txt`，按文件差异核对提交，尤其注意已撤回的功能。RC 对比上一个 RC，alpha 对比上一次发布，按 GitHub 发布时间选择。把中文更新记录写到同目录 `notes.md`，或通过 `--notes <路径>` 指定。比较链接由脚本追加。
+
+第二条命令要求当前分支已提交代码，使用 GitHub no-reply 邮箱。它会重新验证、提交版本变更、推送当前分支、创建 GitHub 预发布并上传归档。随后先发正文包，下载校验通过后再发主包。RC 更新 `next`，alpha 更新 `alpha`，保留 `latest`。组合包仅同步版本。按 npm 提示完成登录及逐包授权。
+
+中断后在同一发布提交重跑第二条命令。已有 Release 时复用经 SHA-256 校验的附件，缺失的本地归档会从 GitHub 下载。npm 已接受的包会留下 `.pending` 文件，脚本最多等待十分钟，索引可见后核对下载内容和标签。等待超时可再次运行，保留该目录直到完成。
+
 ## 本地化与文档维护
 
 - **Locale 元数据**：三个包各自的 `locale/en.json` 和 `locale/zh-CN.json` 为 DSH 插件管理器提供 `meta.title` 与 `meta.description`。英文文件使用英文名称和简介，中文文件保留中文，并保持键结构一致。适配器名称、工作台及 SPreset 的中文界面文案仍在源码中，修改 locale 不会自动切换为英文界面。

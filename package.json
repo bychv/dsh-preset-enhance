@@ -76,7 +76,8 @@
     "test:stability": "node scripts/preset-stability.mjs",
     "bench:stability": "node scripts/preset-stability-bench.mjs",
     "check": "npm run typecheck && node --check index.mjs && node --check lib/output-extractor.mjs && node --check web/editor.js && node --check web/tool-labels.js && node --check client.js && node --check scripts/preset-stability.mjs && node --check scripts/preset-stability-core.mjs && node --check scripts/preset-stability-strategy.mjs && node --check scripts/preset-stability-stream.mjs && node --check scripts/preset-stability-bench.mjs",
-    "pack:check": "npm pack --dry-run"
+    "pack:check": "npm pack --dry-run",
+    "release": "node scripts/release.mts"
   },
   "devDependencies": {
     "@types/node": "^26.6.2",
