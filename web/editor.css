@@ -683,9 +683,3 @@ summary { cursor: pointer; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; }
 }
-
-/* 虚构工具调用：多调用行 */
-#tool-call-list,.tool-call-list{display:flex;flex-direction:column;gap:8px}
-.tool-call-row{display:grid;grid-template-columns:1fr 1fr 1fr auto;gap:8px;align-items:start;border:1px solid #2a3942;border-radius:8px;padding:8px}
-.tool-call-row input,.tool-call-row textarea{width:100%}
-@media (max-width:900px){.tool-call-row{grid-template-columns:1fr}}

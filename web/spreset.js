@@ -1,8 +1,8 @@
 const $ = id => document.getElementById(id);
 const sessionId = new URLSearchParams(location.search).get('sessionId') || '';
 // The compiler's whitelist: role values it accepts, and the marker identifiers it fills in.
-const ROLES = [['system', 'System'], ['user', 'User'], ['assistant', 'Assistant'], ['model', 'Model'], ['tool', 'Tool']];
-const ROLE_LABEL = { system: 'SYSTEM', user: 'USER', assistant: 'ASSISTANT', model: 'MODEL', tool: 'TOOL' };
+const ROLES = [['system', 'System'], ['user', 'User'], ['assistant', 'Assistant'], ['model', 'Model']];
+const ROLE_LABEL = { system: 'SYSTEM', user: 'USER', assistant: 'ASSISTANT', model: 'MODEL' };
 const ROLE_NAME = Object.fromEntries(ROLES);
 const QUICK_ROLES = [['system', '系统'], ['user', '用户'], ['assistant', '助手']];
 const ICONS = {
@@ -388,7 +388,6 @@ function changePromptRole(identifier, role) {
   const prompt = promptOf(identifier);
   if (roleReadOnlyReason(prompt) || !QUICK_ROLES.some(([value]) => value === role)) return;
   prompt.role = role;
-  dropUnsupportedFields(prompt);
   markPreset(); renderLibrary(); renderChain(); renderInspector();
 }
 /** Pointer sorting keeps the lifted row opaque and moves its gap immediately. */
@@ -1016,144 +1015,6 @@ function contextFileEditor(source, textarea) {
   return wrap;
 }
 
-/**
- * A `tool` entry fabricates one call and answers it. The user types only the tool name and its
- * arguments; the compiler mints the id, and `tool_call_id: 'self'` pairs the entry's text with it.
- */
-/**
- * Thinking that precedes this entry's message; reaches the wire as DeepSeek's `reasoning_content`.
- * Only roles that can carry it get the field.
- */
-const REASONING_ROLES = ['assistant', 'model', 'tool'];
-
-/**
- * A role change hides fields the new role cannot carry; keeping their values would fail validation
- * on input the user can no longer see. The dropped content is named in the status line.
- */
-function dropUnsupportedFields(prompt) {
-  let dropped = '';
-  if (!REASONING_ROLES.includes(prompt.role ?? '') && prompt.reasoning !== undefined) {
-    delete prompt.reasoning;
-    dropped = '思考内容';
-  }
-  if (prompt.role !== 'tool') {
-    const hadTool = prompt.tool_calls !== undefined || prompt.call_text !== undefined;
-    delete prompt.tool_calls; delete prompt.tool_results; delete prompt.tool_call_id; delete prompt.call_text;
-    if (hadTool) dropped = dropped ? dropped + '、工具调用' : '工具调用';
-  } else if (!Array.isArray(prompt.tool_calls)) {
-    prompt.tool_calls = []; prompt.tool_call_id = 'self';
-  }
-  if (dropped) status('已清除' + dropped + '：当前角色不支持', 'dirty');
-}
-
-function reasoningField(source, isTemplate) {
-  const role = isTemplate ? 'system' : source?.role;
-  if (!REASONING_ROLES.includes(role ?? '')) return null;
-  const box = el('div', 'context-file-field');
-  box.append(el('p', 'context-file-head', '思考内容（reasoning）'));
-  box.append(el('p', 'muted', '会作为 reasoning_content 放在本条正文/工具调用之前发给模型；计入 prompt tokens。'));
-  const area = el('textarea');
-  area.rows = 3;
-  area.value = source.reasoning ?? '';
-  area.placeholder = '例如：用户想知道天气，需要先调用 get_weather 拿实时数据。';
-  area.spellcheck = false;
-  area.oninput = () => {
-    const value = area.value;
-    if (value.trim()) source.reasoning = value;
-    else delete source.reasoning;
-    if (isTemplate) templateDirty = true; else markPreset();
-  };
-  box.append(field('思考正文', area));
-  return box;
-}
-
-function toolCallField(source, isTemplate) {
-  const role = isTemplate ? 'system' : source?.role;
-  if (role !== 'tool') return null;
-  const box = el('div', 'context-file-field');
-  box.append(el('p', 'context-file-head', '虚构工具调用'));
-  box.append(el('p', 'muted', '本条按 tool 角色发出若干「调用 + 结果」；每个调用可单独填结果，留空则用后备结果。ID 由插件生成，不需要真实存在该工具。'));
-  const touch = () => { if (isTemplate) templateDirty = true; else markPreset(); };
-  // 调用前正文：assistant 那条消息里可见的话
-  const spoken = el('textarea');
-  spoken.rows = 2;
-  spoken.value = source.call_text ?? '';
-  spoken.placeholder = 'assistant 这条消息里可见的话，可留空';
-  spoken.oninput = () => {
-    const value = spoken.value;
-    if (value.trim()) source.call_text = value; else delete source.call_text;
-    touch();
-  };
-  box.append(field('调用前正文', spoken));
-  const list = el('div', 'tool-call-list');
-  const renderRows = () => {
-    list.replaceChildren();
-    const calls = Array.isArray(source.tool_calls) ? source.tool_calls : [];
-    const results = Array.isArray(source.tool_results) ? source.tool_results : [];
-    calls.forEach((call, index) => {
-      const row = el('div', 'tool-call-row');
-      const name = el('input');
-      name.value = typeof call?.name === 'string' ? call.name : '';
-      name.placeholder = '工具名，例如 get_weather';
-      const args = el('textarea');
-      args.rows = 2;
-      const raw = call?.arguments;
-      args.value = raw === undefined ? '' : typeof raw === 'string' ? raw : JSON.stringify(raw, null, 2);
-      args.placeholder = '参数 JSON';
-      const result = el('textarea');
-      result.rows = 2;
-      result.value = typeof results[index] === 'string' ? results[index] : '';
-      result.placeholder = '该调用的结果正文（留空则用后备结果）';
-      const remove = button('删除', '移除这个调用', () => {
-        source.tool_calls = (source.tool_calls ?? []).filter((_, at) => at !== index);
-        const next = (source.tool_results ?? []).filter((_, at) => at !== index);
-        if (next.length) source.tool_results = next; else delete source.tool_results;
-        if (!source.tool_calls.length) { delete source.tool_calls; delete source.tool_results; }
-        touch();
-        renderRows();
-      });
-      const sync = () => {
-        const toolName = name.value.trim();
-        const text = args.value.trim();
-        let parsed = '{}';
-        if (text) { try { parsed = JSON.stringify(JSON.parse(text)); } catch { parsed = text; } }
-        const callsNow = Array.isArray(source.tool_calls) ? source.tool_calls : [];
-        if (!toolName) return;
-        callsNow[index] = { name: toolName, arguments: parsed };
-        source.tool_calls = callsNow;
-        source.tool_call_id = 'self';
-        const resultsNow = Array.isArray(source.tool_results) ? source.tool_results : callsNow.map(() => '');
-        resultsNow[index] = result.value;
-        if (resultsNow.some(item => item.trim())) source.tool_results = resultsNow; else delete source.tool_results;
-        touch();
-      };
-      name.oninput = sync;
-      args.oninput = sync;
-      result.oninput = sync;
-      row.append(name, args, result, remove);
-      list.append(row);
-    });
-  };
-  renderRows();
-  box.append(field('调用列表', list));
-  box.append(button('添加调用', '追加一个工具调用', () => {
-    source.tool_calls = [...(source.tool_calls ?? []), { name: '', arguments: '{}' }];
-    source.tool_call_id = 'self';
-    touch();
-    renderRows();
-  }));
-  const fallback = el('textarea');
-  fallback.rows = 2;
-  fallback.value = source.content ?? '';
-  fallback.placeholder = '未单独填写结果时使用';
-  fallback.oninput = () => {
-    if (fallback.value.trim()) source.content = fallback.value; else delete source.content;
-    touch();
-  };
-  box.append(field('后备结果（所有调用通用）', fallback));
-  return box;
-}
-
 function renderInspector() {
   const body = $('inspector-body');
   body.replaceChildren();
@@ -1209,20 +1070,11 @@ function renderInspector() {
   role.onchange = () => {
     if (!isTemplate && roleReadOnlyReason(source)) return;
     if (isTemplate) { source.role = role.value; templateDirty = true; status('模板未保存', 'dirty'); }
-    else {
-      source.role = role.value;
-      dropUnsupportedFields(source);
-      markPreset(); renderLibrary(); renderChain();
-    }
-    renderInspector();
+    else { source.role = role.value; markPreset(); renderLibrary(); renderChain(); }
   };
   body.append(field('角色', role));
   role.disabled = !isTemplate && !!roleReadOnlyReason(source);
   if (role.disabled) role.title = roleReadOnlyReason(source);
-  const thinking = reasoningField(source, isTemplate);
-  if (thinking) body.append(thinking);
-  const toolField = toolCallField(source, isTemplate);
-  if (toolField) body.append(toolField);
 
   const position = isTemplate ? (source.injectionPosition === 1 ? 1 : 0) : (source.injection_position === 1 ? 1 : 0);
   const segmentRow = el('div', 'segment');
@@ -1440,32 +1292,6 @@ function redactContextData(node) {
 
 let regexEditor = null;
 function renderExtras() {
-  const host = $('extras-body');
-  // 预设级字段:先渲染本插件自己的区块,再把附加功能编辑器的容器接在后面。
-  let panel = $('preset-level-fields');
-  if (!panel) {
-    panel = el('section', 'col preset-level-fields');
-    panel.id = 'preset-level-fields';
-    const head = el('div', 'col-head');
-    head.append(el('h2', '', '预设级设置'), el('span', 'en', 'PRESET'));
-    panel.append(head);
-    const prefix = el('textarea');
-    prefix.id = 'user-prefix';
-    prefix.rows = 4;
-    prefix.placeholder = '可选：例如「我的新需求如下：」';
-    prefix.value = preset?.dsh_user_prefix ?? '';
-    prefix.oninput = () => {
-      if (prefix.value.trim()) preset.dsh_user_prefix = prefix.value;
-      else delete preset.dsh_user_prefix;
-      markPreset();
-    };
-    panel.append(el('p', 'muted', '用户消息前缀：拼在每条请求最新的用户消息前面，中间自动空一行；只影响当前请求，不写入历史。'));
-    panel.append(field('前缀正文', prefix));
-    host.append(panel);
-  } else {
-    const prefix = $('user-prefix');
-    if (prefix && prefix.value !== (preset?.dsh_user_prefix ?? '')) prefix.value = preset?.dsh_user_prefix ?? '';
-  }
   regexEditor ??= globalThis.PresetRegexEditor?.mount($('extras-body'), { getPreset: () => preset, onChange: markPreset });
   regexEditor?.render();
 }

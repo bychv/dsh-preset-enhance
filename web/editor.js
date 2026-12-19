@@ -226,7 +226,6 @@ function loadDraft(id) {
   $('order').value = String(binding.presetId === id && binding.characterId != null ? binding.characterId :
     preset.prompt_order.find(group => String(group.character_id) === '100001')?.character_id ?? preset.prompt_order[0].character_id);
   $('prefill').value = preset.assistant_prefill ?? '';
-  $('user-prefix').value = preset.dsh_user_prefix ?? '';
   $('prefix-to-reasoning').checked = preset.dsh_prefill_target !== 'content';
   renderRequestSettings();
   renderSPresetTools(preset);
@@ -1988,124 +1987,6 @@ function syncPositionFields(fixed, dynamicPrefill) {
   $('priority').disabled = disabled;
   $('depth-fields')?.classList?.toggle?.('is-inactive', disabled);
 }
-/**
- * Thinking that precedes this entry's message. It reaches the wire as DeepSeek's
- * `reasoning_content`, so only the roles that can carry it expose the field.
- */
-const REASONING_ROLES = ['assistant', 'model', 'tool'];
-
-function renderReasoningField(prompt) {
-  const field = $('reasoning-field');
-  if (!field) return;
-  const allowed = REASONING_ROLES.includes(prompt?.role ?? '');
-  field.hidden = !allowed;
-  if (!allowed) return;
-  $('reasoning').value = prompt.reasoning ?? '';
-  $('reasoning-counter').textContent = $('reasoning').value.length + ' 字符';
-}
-
-/**
- * A tool entry fabricates one call and answers it. The id is never typed by the user: the compiler
- * mints it and `tool_call_id: 'self'` pairs the entry's text with it.
- */
-/**
- * A tool entry fabricates one assistant turn carrying N calls, each answering with its own text.
- * The id is never typed by the user: the compiler mints it and tool_call_id self pairs it.
- */
-function renderToolCallField(prompt) {
-  const field = $('tool-call-field');
-  if (!field) return;
-  const isTool = prompt?.role === 'tool';
-  field.hidden = !isTool;
-  renderReasoningField(prompt);
-  if (!isTool) return;
-  $('call-text').value = prompt.call_text ?? '';
-  $('tool-call-fallback').value = prompt.content ?? '';
-  renderToolCallRows(prompt);
-}
-function renderToolCallRows(prompt) {
-  const list = $('tool-call-list');
-  if (!list) return;
-  list.replaceChildren();
-  const calls = Array.isArray(prompt.tool_calls) ? prompt.tool_calls : [];
-  const results = Array.isArray(prompt.tool_results) ? prompt.tool_results : [];
-  calls.forEach((call, index) => {
-    const row = document.createElement('div');
-    row.className = 'tool-call-row';
-    const name = document.createElement('input');
-    name.value = typeof call?.name === 'string' ? call.name : '';
-    name.placeholder = '工具名，例如 get_weather';
-    name.spellcheck = false;
-    const args = document.createElement('textarea');
-    args.rows = 2;
-    args.spellcheck = false;
-    args.placeholder = '参数 JSON';
-    const raw = call?.arguments;
-    args.value = raw === undefined ? '' : typeof raw === 'string' ? raw : JSON.stringify(raw);
-    const result = document.createElement('textarea');
-    result.rows = 2;
-    result.spellcheck = false;
-    result.placeholder = '该调用的结果正文（留空则用后备结果）';
-    result.value = typeof results[index] === 'string' ? results[index] : '';
-    const remove = document.createElement('button');
-    remove.type = 'button';
-    remove.className = 'danger';
-    remove.textContent = '删除';
-    const sync = () => {
-      const live = current();
-      if (!live || live.role !== 'tool') return;
-      writeToolCalls(live);
-      markDirty();
-    };
-    name.oninput = sync;
-    args.oninput = sync;
-    result.oninput = sync;
-    remove.onclick = () => {
-      const live = current();
-      if (!live) return;
-      const nextCalls = (live.tool_calls ?? []).filter((_, at) => at !== index);
-      const nextResults = (live.tool_results ?? []).filter((_, at) => at !== index);
-      live.tool_calls = nextCalls;
-      if (nextResults.length) live.tool_results = nextResults; else delete live.tool_results;
-      markDirty();
-      renderToolCallRows(live);
-    };
-    row.append(name, args, result, remove);
-    list.append(row);
-  });
-}
-/** Read the editor rows back into the entry; empty tool names are dropped, not kept as blanks. */
-function writeToolCalls(prompt) {
-  if (prompt.role !== 'tool') { delete prompt.tool_calls; delete prompt.tool_results; delete prompt.tool_call_id; delete prompt.call_text; return; }
-  const rows = [...document.querySelectorAll('#tool-call-list .tool-call-row')];
-  const calls = [];
-  const results = [];
-  let anyResult = false;
-  for (const row of rows) {
-    const fields = row.querySelectorAll('input, textarea');
-    const toolName = fields[0].value.trim();
-    if (!toolName) continue;
-    const rawArgs = fields[1].value.trim();
-    let parsed = '{}';
-    if (rawArgs) { try { parsed = JSON.stringify(JSON.parse(rawArgs)); } catch { parsed = rawArgs; } }
-    calls.push({ name: toolName, arguments: parsed });
-    const text = fields[2].value;
-    results.push(text);
-    if (text.trim()) anyResult = true;
-  }
-  if (calls.length === 0) { delete prompt.tool_calls; delete prompt.tool_results; }
-  else {
-    prompt.tool_calls = calls;
-    if (anyResult) prompt.tool_results = results; else delete prompt.tool_results;
-  }
-  prompt.tool_call_id = 'self';
-  const callText = $('call-text').value;
-  if (callText.trim()) prompt.call_text = callText; else delete prompt.call_text;
-  // Clearing the fallback must clear the field, not silently keep the previous text.
-  const fallback = $('tool-call-fallback').value;
-  if (fallback.trim()) prompt.content = fallback;
-  else delete prompt.content;
-}
 function renderEditor() {
   pluginTemplatePanel?.render();
   const prompt = current();
@@ -2117,7 +1998,6 @@ function renderEditor() {
   const used = fixed || !!item;
   $('prompt-name').value = prompt.name ?? '';
   $('role').value = prompt.role ?? 'system';
-  renderToolCallField(prompt);
   $('position').value = prompt.injection_position ?? 0;
   $('depth').value = prompt.injection_depth ?? 4;
   $('priority').value = prompt.injection_order ?? 100;
@@ -2200,21 +2080,6 @@ function formatFileSize(bytes) {
   if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KiB';
   return (bytes / 1024 / 1024).toFixed(2) + ' MiB';
 }
-/**
- * Non-fatal pre-check: the request path rejects an image on a model that declares no image input,
- * so the editor says so up front. It never blocks the draft — the model can change later.
- */
-function renderContextModelWarning() {
-  const node = $('ctx-model-warning');
-  if (!node) return;
-  const support = state?.imageSupport;
-  const blocked = support && support.supportsImages === false;
-  node.hidden = !blocked;
-  node.textContent = blocked
-    ? '当前模型 ' + (support.model ?? '') + ' 未声明图片输入：发送带图的请求会被宿主拒绝（MODEL_DOES_NOT_SUPPORT_IMAGES），可切换模型或移除图片。'
-    : '';
-}
-
 function contextFileHint(text = '', kind = '') {
   const hint = $('ctx-file-hint');
   if (!hint) return;
@@ -2291,7 +2156,6 @@ function renderContextFileField(prompt) {
   field.hidden = !prompt || isDshSystemPromptTemplate(prompt);
   if (field.hidden) { preview.replaceChildren(); return; }
   contextFileHint('');
-  renderContextModelWarning();
   preview.replaceChildren();
   preview.hidden = false;
   const files = contextFileList(prompt);
@@ -2443,13 +2307,9 @@ async function attachContextFiles(files) {
   markDirty();
   renderContextFileField(live);
   const trouble = skipped.concat(failed);
-  // A text-only model is a warning, not a refusal: the draft keeps the attachment.
-  const imagesAdded = written.some(entry => entry.kind === 'image');
-  const textOnly = imagesAdded && state?.imageSupport?.supportsImages === false;
-  const note = textOnly && !trouble.length ? ' · 注意：当前模型不支持图片，发送时会被拒绝' : '';
   contextFileHint('已附加 ' + written.length + ' 项 · 合计 ' + contextFileBudgetText(contextFileTotalBytes())
-    + (trouble.length ? ' · 跳过 ' + trouble.length + ' 项：' + trouble.join('；') : '') + note,
-    trouble.length || textOnly ? 'warn' : 'ok');
+    + (trouble.length ? ' · 跳过 ' + trouble.length + ' 项：' + trouble.join('；') : ''),
+    trouble.length ? 'warn' : 'ok');
 }
 function contextPasteFiles(event) {
   const clipboard = event.clipboardData ?? null;
@@ -2517,30 +2377,6 @@ const isFileDrag = event => Array.from(event.dataTransfer?.types ?? []).includes
 document.addEventListener('dragover', event => { if (isFileDrag(event)) event.preventDefault(); });
 document.addEventListener('drop', event => { if (isFileDrag(event)) event.preventDefault(); });
 
-$('reasoning').oninput = () => {
-  const prompt = current();
-  if (!prompt) return;
-  const value = $('reasoning').value;
-  if (value.trim()) prompt.reasoning = value;
-  else delete prompt.reasoning;
-  $('reasoning-counter').textContent = value.length + ' 字符';
-  markDirty();
-};
-$('tool-call-add').onclick = () => {
-  const prompt = current();
-  if (!prompt || prompt.role !== 'tool') return;
-  prompt.tool_calls = [...(prompt.tool_calls ?? []), { name: '', arguments: '{}' }];
-  markDirty();
-  renderToolCallRows(prompt);
-};
-for (const id of ['call-text', 'tool-call-fallback']) {
-  $(id).oninput = () => {
-    const prompt = current();
-    if (!prompt || prompt.role !== 'tool') return;
-    writeToolCalls(prompt);
-    markDirty();
-  };
-}
 for (const [id, key, numeric] of [
   ['prompt-name', 'name'], ['role', 'role'], ['position', 'injection_position', true],
   ['depth', 'injection_depth', true], ['priority', 'injection_order', true], ['content', 'content'],
@@ -2560,19 +2396,6 @@ for (const [id, key, numeric] of [
     current()[key] = numeric ? Number($(id).value) : $(id).value;
     if (id === 'position') syncPositionFields(false, isDynamicPrefill(selectedPrompt));
     if (id === 'content') updateContentCounter($(id).value);
-    if (id === 'role') {
-      // Switching into `tool` seeds the pairing fields; switching out drops them.
-      const edited = current();
-      if (edited.role === 'tool' && !Array.isArray(edited.tool_calls)) { edited.tool_calls = []; edited.tool_call_id = 'self'; }
-      else if (edited.role !== 'tool') { delete edited.tool_calls; delete edited.tool_results; delete edited.tool_call_id; delete edited.call_text; }
-      // The reasoning field is hidden for roles that cannot carry it, so a stale value would fail
-      // validation on a field the user can no longer see. Drop it and say so.
-      if (!REASONING_ROLES.includes(edited.role ?? '') && edited.reasoning !== undefined) {
-        delete edited.reasoning;
-        contextFileHint('已清除思考内容：' + (edited.role ?? 'system') + ' 角色不能承载 reasoning', 'warn');
-      }
-      renderToolCallField(edited);
-    }
     markDirty();
     if (id === 'prompt-name' || id === 'role') renderList();
   };
@@ -2656,12 +2479,6 @@ $('order').onchange = () => {
 };
 $('search').oninput = renderList;
 $('name').oninput = markDirty;
-$('user-prefix').oninput = () => {
-  const value = $('user-prefix').value;
-  if (value.trim()) preset.dsh_user_prefix = value;
-  else delete preset.dsh_user_prefix;
-  markDirty();
-};
 $('prefill').oninput = () => {
   preset.assistant_prefill = $('prefill').value;
   markDirty();

@@ -18,37 +18,7 @@ import type {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 
-// 'tool' is a wire role with hard protocol requirements (a matching tool_call_id, and it must
-// directly follow the assistant call it answers), so it is accepted here but constrained below.
-const PRESET_ROLES: readonly string[] = ['system', 'user', 'assistant', 'model', 'tool'];
-
-/**
- * `tool_call_id` value meaning "answer the call this same entry fabricates". The compiler mints a
- * real id for the pair, so a preset never has to guess or keep two fields in sync.
- */
-export const SELF_TOOL_CALL_ID = 'self';
-
-/**
- * Deterministic call id for a fabricated exchange: same preset, same entry, same seed -> same id,
- * so the compiled result is stable and a relayed/retried request keeps its pairing.
- */
-function toolCallIdFor(identifier: string, index: number): string {
-  return 'preset-' + identifier + '-' + index;
-}
-
-/** Normalize `tool_calls`; returns null when the shape is unusable. */
-function toolCallIds(value: unknown): { name: string; arguments: string; id?: string }[] | null {
-  if (value === undefined) return [];
-  if (!Array.isArray(value)) return null;
-  const out: { name: string; arguments: string; id?: string }[] = [];
-  for (const raw of value) {
-    if (!isRecord(raw) || typeof raw.name !== 'string' || !raw.name.trim()) return null;
-    const args = raw.arguments === undefined ? '{}'
-      : typeof raw.arguments === 'string' ? raw.arguments : JSON.stringify(raw.arguments);
-    out.push({ name: raw.name.trim(), arguments: args, ...(typeof raw.id === 'string' && raw.id ? { id: raw.id } : {}) });
-  }
-  return out;
-}
+const PRESET_ROLES: readonly string[] = ['system', 'user', 'assistant', 'model'];
 
 /**
  * Validate untrusted preset JSON (file import, share package, editor save) and
@@ -61,9 +31,6 @@ export function validatePreset(preset: unknown): SillyTavernPreset {
     throw new Error('dsh_system_prompt_enabled 必须是布尔值');
   }
   if (preset.dsh_spreset_tools_enabled !== undefined && typeof preset.dsh_spreset_tools_enabled !== 'boolean') throw new Error('dsh_spreset_tools_enabled 必须是布尔值');
-  if (preset.dsh_user_prefix !== undefined && typeof preset.dsh_user_prefix !== 'string') {
-    throw new Error('dsh_user_prefix 必须是文本');
-  }
   validateDshTemplates(preset.dsh_system_prompt_templates);
   validateDshSections(preset.dsh_system_prompt_sections);
   validateRequestSettings(preset.dsh_request);
@@ -88,65 +55,6 @@ export function validatePreset(preset: unknown): SillyTavernPreset {
     // An entry carrying context files therefore has to be a user entry.
     if (contextFilesOf(p as never).length > 0 && p.role !== 'user') {
       throw new Error('提示词 ' + String(p.identifier) + ' 带上下文文件，角色必须是 user：宿主只接受 user 消息中的图片');
-    }
-    // Thinking only exists on assistant turns: a system/user row carrying respecting_content would
-    // be rejected by the provider, and a tool row's thinking belongs to its call message.
-    if (p.reasoning !== undefined) {
-      if (typeof p.reasoning !== 'string') throw new Error('提示词 ' + String(p.identifier) + ' 的 reasoning 必须是文本');
-      if (p.reasoning.trim() && !['assistant', 'model', 'tool'].includes(String(p.role ?? ''))) {
-        throw new Error('提示词 ' + String(p.identifier) + ' 有 reasoning，角色必须是 assistant、model 或 tool');
-      }
-    }
-    // A tool message is a result, never a request: it needs the id of the call it answers, and it
-    // has to sit exactly where that call happened. Both are checked by the compiler, which knows
-    // the final order; here only the entries that can never satisfy them are refused.
-    if (p.role === 'tool') {
-      // A preset-authored exchange: the entry fabricates the call (`tool_calls`), its result
-      // (`tool_call_id`), or both. "self"/空白 means "the call this entry creates itself", so the
-      // editor never has to invent an id and never has to keep two fields in sync.
-      if (p.marker === true) throw new Error('提示词 ' + String(p.identifier) + ' 是 tool 角色，不能是标记条目');
-      const callIds = toolCallIds(p.tool_calls);
-      if (callIds === null) throw new Error('提示词 ' + String(p.identifier) + ' 的 tool_calls 必须是 { name, arguments } 数组');
-      const answers = typeof p.tool_call_id === 'string' ? p.tool_call_id.trim() : '';
-      if (callIds.length === 0 && (!answers || answers === SELF_TOOL_CALL_ID)) {
-        throw new Error('提示词 ' + String(p.identifier) + ' 是 tool 角色，需要 tool_calls（虚构工具调用）或 tool_call_id（回答哪个调用）');
-      }
-      // Without its own calls the entry can only answer itself; a literal foreign id would emit a
-      // tool message nobody called, which the provider rejects.
-      if (callIds.length === 0 && answers !== SELF_TOOL_CALL_ID) {
-        throw new Error('提示词 ' + String(p.identifier) + ' 没有 tool_calls 时，tool_call_id 只能是 self');
-      }
-      // Duplicate ids would emit two calls with one identity and break the pairing.
-      const seenIds = new Set<string>();
-      for (const call of callIds) {
-        if (call.id === undefined) continue;
-        if (seenIds.has(call.id)) throw new Error('提示词 ' + String(p.identifier) + ' 的 tool_calls 存在重复 id：' + call.id);
-        seenIds.add(call.id);
-      }
-      if (callIds.length > 1) {
-        // One explicit id cannot cover several calls: the compiler must answer every call, so a
-        // single id would leave the rest unanswered. Multi-call entries use self (or leave it out).
-        if (answers && answers !== SELF_TOOL_CALL_ID) {
-          throw new Error('提示词 ' + String(p.identifier) + ' 有 ' + callIds.length +
-            ' 个 tool_calls：tool_call_id 只能留空或写 self，不能指定单个 id');
-        }
-      } else if (callIds.length === 1 && answers && answers !== SELF_TOOL_CALL_ID && !callIds.some(call => call.id === answers)) {
-        // A single call may pin its id; anything else would answer a call that does not exist.
-        throw new Error('提示词 ' + String(p.identifier) + ' 的 tool_call_id 与本条 tool_calls 不匹配');
-      }
-      // Per-call results are index-aligned: a shorter or longer list would silently mislabel data.
-      if (p.tool_results !== undefined) {
-        if (!Array.isArray(p.tool_results) || p.tool_results.some(item => typeof item !== 'string')) {
-          throw new Error('提示词 ' + String(p.identifier) + ' 的 tool_results 必须是文本数组');
-        }
-        if (callIds.length > 0 && p.tool_results.length !== callIds.length) {
-          throw new Error('提示词 ' + String(p.identifier) + ' 的 tool_results 有 ' + p.tool_results.length +
-            ' 项，但 tool_calls 有 ' + callIds.length + ' 个调用，必须一一对应');
-        }
-      }
-      if (p.call_text !== undefined && typeof p.call_text !== 'string') {
-        throw new Error('提示词 ' + String(p.identifier) + ' 的 call_text 必须是文本');
-      }
     }
     presetBytes += presetContextEncodedBytes(p as never);
   }
@@ -233,24 +141,6 @@ function isTextOnlyMessage(message: HostMessage | undefined): boolean {
   return blocks.every(block => block.type === 'text');
 }
 
-/**
- * A preset-authored continuation may also carry its own thinking: reasoning is not sent as visible
- * text, so it does not stop the message from being a prefix. Tool calls, attachments and
- * thinking-only messages still disqualify it — those are separate turns, not a continuation.
- */
-function isContinuationMessage(message: HostMessage | undefined): boolean {
-  const blocks = message?.content ?? [];
-  if (blocks.length === 0) return false;
-  if (!blocks.every(block => block.type === 'text' || block.type === 'reasoning')) return false;
-  if (textOf(message).trim().length === 0) return false;
-  return contextFileCount(message) === 0;
-}
-
-/** Preset context-file identity blocks on one message; they make it a content turn, not a prefix. */
-function contextFileCount(message: HostMessage | undefined): number {
-  return (message?.content ?? []).filter(block => block.type === PRESET_CONTEXT_BLOCK).length;
-}
-
 function textOf(message: HostMessage | undefined): string {
   return message?.content?.filter(b => b.type === 'text').map(b => b.text).join('\n') ?? '';
 }
@@ -263,7 +153,6 @@ export function compilePreset(preset: SillyTavernPreset, history: HostMessage[] 
   const resolved = resolveTemplateBindings(preset, options.templateCatalog, new Set(getOrder(preset, options.characterId).filter(item => item.enabled).map(item => item.identifier)), options.dynamicBodies ?? {});
   const originalPrefill = preset.prompts.find(prompt => prompt.identifier === DYNAMIC_PREFILL_ID);
   preset = resolved.preset;
-
   // Select the user message before extracting text. An image-only turn has empty text,
   // even when an older user message contains words.
   const latestUser = history.findLast(isUserAuthored);
@@ -272,26 +161,6 @@ export function compilePreset(preset: SillyTavernPreset, history: HostMessage[] 
       user: 'User', char: 'Assistant', lastusermessage: textOf(latestUser), lastcharmessage: textOf(latestAssistant),
       lastmessage: textOf(history.at(-1)), ...options.values, ...options.dshSystemTemplate?.values,
     } });
-  // Guidance is merged into the newest user message of the OUTBOUND copy only, and only after the
-  // built-in macro values were taken from the original history: otherwise {{lastusermessage}} would
-  // resolve to the prefix itself, and an image-only turn would look like a text turn.
-  const userPrefix = (preset.dsh_user_prefix ?? '').trim();
-  if (userPrefix) {
-    const target = history.findLastIndex(isUserAuthored);
-    if (target >= 0) {
-      const source = history[target];
-      const merged = renderMacros(userPrefix, ctx);
-      const existing = source.content ?? [];
-      const firstText = existing.findIndex(block => block.type === 'text');
-      const SEPARATOR = String.fromCharCode(10, 10);
-      const content = firstText >= 0
-        ? existing.map((block, index) => (index === firstText
-          ? { ...block, text: merged + SEPARATOR + String(block.text ?? '') }
-          : block))
-        : [{ type: 'text', text: merged }, ...existing];
-      history = history.map((message, index) => (index === target ? { ...message, content } : message));
-    }
-  }
   const before: HostMessage[] = [], after: HostMessage[] = [], depthEntries: DepthEntry[] = [], entries: CompiledEntry[] = [];
   // A marker can carry assistant text of its own; the forced prefill must never adopt it.
   const markerMessageIds = new Set<string>();
@@ -351,49 +220,6 @@ export function compilePreset(preset: SillyTavernPreset, history: HostMessage[] 
     const rendered = renderMacros(content, ctx);
     delete ctx.values['dynamic::body'];
     entries.push({ identifier: p.identifier, name: p.name ?? p.identifier, role: p.role ?? 'system', text: rendered });
-    if (p.role === 'tool') {
-      // A fabricated exchange, emitted as one pair: the assistant message carrying the call(s) and
-      // the tool message answering them. It is injected where the order list puts the entry, so the
-      // preset controls the position and the protocol's call/result adjacency holds by construction.
-      const calls = toolCallIds(p.tool_calls) ?? [];
-      const answers = typeof p.tool_call_id === 'string' ? p.tool_call_id.trim() : '';
-      const ids = calls.map((call, index) => call.id || toolCallIdFor(p.identifier, index) + ':' + (options.seed ?? 'preview'));
-      // Every call is answered, in declaration order. Validation guarantees an explicit id here can
-      // only name the single call, so ids and answers stay aligned by construction.
-      const answered = ids;
-      const pair: HostMessage[] = [];
-      if (calls.length > 0 || (p.reasoning ?? '').trim()) {
-        // Thinking must ride on the assistant turn that carries the call: the wire field is
-        // `reasoning_content` on that row, and the serializer maps a reasoning block onto it.
-        const thinking = (p.reasoning ?? '').trim() ? [{ type: 'reasoning', text: p.reasoning } as unknown] : [];
-        // Visible text on the calling turn, ahead of the call blocks.
-        const spoken = (p.call_text ?? '').trim() ? [{ type: 'text', text: p.call_text } as unknown] : [];
-        pair.push({ id: `preset:${options.seed ?? 'preview'}:${p.identifier}:call`, role: 'assistant',
-          content: [...thinking, ...spoken, ...calls.map((call, index) => ({ type: 'tool-call', id: ids[index], name: call.name, arguments: call.arguments } as unknown))] as HostMessage['content'],
-          source: { kind: 'plugin', plugin: 'dsh-preset-enhance' } });
-      }
-      if (answered.length > 0) {
-        // The host carries the call id on the message itself (camelCase), not inside the block.
-        // Each call answers with its own text when the preset lists them, else with the shared body.
-        const texts = Array.isArray(p.tool_results) ? p.tool_results : [];
-        answered.forEach((toolCallId, position) => {
-          // Per-call text wins, then the shared body, then the placeholder: an empty per-call entry
-          // must not shadow a usable shared body.
-          const raw = (texts[position] ?? '').trim() ? texts[position] : rendered;
-          // A tool call without its result makes the whole request invalid ("insufficient tool
-          // messages following tool_calls message"), so an empty body falls back instead of being
-          // skipped. The reference prefill plugin does the same with its DEFAULT_RESULT.
-          const text = raw.trim() ? raw : '(no output)';
-          pair.push({ id: `preset:${options.seed ?? 'preview'}:${p.identifier}:result:${position}`, role: 'tool', toolCallId,
-            content: [{ type: 'text', text }],
-            source: { kind: 'plugin', plugin: 'dsh-preset-enhance' } } as HostMessage);
-        });
-      }
-      if (pair.length === 0) continue;
-      if (p.injection_position === 1) ctx.warnings.push(`工具调用条目 ${p.identifier} 不支持深度注入，已按顺序表位置注入`);
-      (hasHistory ? after : before).push(...pair);
-      continue;
-    }
     // A context file alone is content: the entry must not be dropped just because its text is empty.
     const contextFiles = contextFilesOf(p);
     if (!rendered.trim() && contextFiles.length === 0) continue;
@@ -401,8 +227,6 @@ export function compilePreset(preset: SillyTavernPreset, history: HostMessage[] 
     // The bytes stay in the preset; the compiled block carries identity only, so a cached
     // per-session result never duplicates them. The request path materializes it.
     const blocks: { type: string; text?: string; identifier?: string; index?: number; kind?: string; mediaType?: string; name?: string }[] = [];
-    // Only assistant turns can carry thinking; validation rejects anything else.
-    if ((p.reasoning ?? '').trim() && (role === 'assistant')) blocks.push({ type: 'reasoning', text: p.reasoning });
     if (rendered.trim()) blocks.push({ type: 'text', text: rendered });
     // One identity block per file, in declaration order; the request path resolves them by index.
     contextFiles.forEach((contextFile, index) => {
@@ -448,7 +272,7 @@ export function compilePreset(preset: SillyTavernPreset, history: HostMessage[] 
       if (message.role !== 'assistant') continue;
       if (message.source?.kind !== 'plugin' || message.source.plugin !== 'dsh-preset-enhance') continue;
       if (message.id !== undefined && markerMessageIds.has(message.id)) continue;
-      if (!isContinuationMessage(message)) continue;
+      if (textOf(message).trim().length === 0 || !isTextOnlyMessage(message)) continue;
       chosen = index;
       break;
     }
@@ -545,7 +369,7 @@ export function compilePreset(preset: SillyTavernPreset, history: HostMessage[] 
     }
   }
   const assistantPrefix: AssistantPrefix = tail?.role === 'assistant' && tail.source?.kind === 'plugin' &&
-    tail.source.plugin === 'dsh-preset-enhance' && isContinuationMessage(tail) ? {
+    tail.source.plugin === 'dsh-preset-enhance' && textOf(tail).length > 0 && isTextOnlyMessage(tail) ? {
       active: true,
       kind: tail.id === `preset:${options.seed ?? 'preview'}:prefill` ? 'assistant_prefill' : 'ordered-prompt',
       messageId: tail.id,
