@@ -1992,10 +1992,12 @@ function syncPositionFields(fixed, dynamicPrefill) {
  * Thinking that precedes this entry's message. It reaches the wire as DeepSeek's
  * `reasoning_content`, so only the roles that can carry it expose the field.
  */
+const REASONING_ROLES = ['assistant', 'model', 'tool'];
+
 function renderReasoningField(prompt) {
   const field = $('reasoning-field');
   if (!field) return;
-  const allowed = ['assistant', 'model', 'tool'].includes(prompt?.role ?? '');
+  const allowed = REASONING_ROLES.includes(prompt?.role ?? '');
   field.hidden = !allowed;
   if (!allowed) return;
   $('reasoning').value = prompt.reasoning ?? '';
@@ -2099,8 +2101,10 @@ function writeToolCalls(prompt) {
   prompt.tool_call_id = 'self';
   const callText = $('call-text').value;
   if (callText.trim()) prompt.call_text = callText; else delete prompt.call_text;
+  // Clearing the fallback must clear the field, not silently keep the previous text.
   const fallback = $('tool-call-fallback').value;
   if (fallback.trim()) prompt.content = fallback;
+  else delete prompt.content;
 }
 function renderEditor() {
   pluginTemplatePanel?.render();
@@ -2196,6 +2200,21 @@ function formatFileSize(bytes) {
   if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KiB';
   return (bytes / 1024 / 1024).toFixed(2) + ' MiB';
 }
+/**
+ * Non-fatal pre-check: the request path rejects an image on a model that declares no image input,
+ * so the editor says so up front. It never blocks the draft — the model can change later.
+ */
+function renderContextModelWarning() {
+  const node = $('ctx-model-warning');
+  if (!node) return;
+  const support = state?.imageSupport;
+  const blocked = support && support.supportsImages === false;
+  node.hidden = !blocked;
+  node.textContent = blocked
+    ? '当前模型 ' + (support.model ?? '') + ' 未声明图片输入：发送带图的请求会被宿主拒绝（MODEL_DOES_NOT_SUPPORT_IMAGES），可切换模型或移除图片。'
+    : '';
+}
+
 function contextFileHint(text = '', kind = '') {
   const hint = $('ctx-file-hint');
   if (!hint) return;
@@ -2272,6 +2291,7 @@ function renderContextFileField(prompt) {
   field.hidden = !prompt || isDshSystemPromptTemplate(prompt);
   if (field.hidden) { preview.replaceChildren(); return; }
   contextFileHint('');
+  renderContextModelWarning();
   preview.replaceChildren();
   preview.hidden = false;
   const files = contextFileList(prompt);
@@ -2423,9 +2443,13 @@ async function attachContextFiles(files) {
   markDirty();
   renderContextFileField(live);
   const trouble = skipped.concat(failed);
+  // A text-only model is a warning, not a refusal: the draft keeps the attachment.
+  const imagesAdded = written.some(entry => entry.kind === 'image');
+  const textOnly = imagesAdded && state?.imageSupport?.supportsImages === false;
+  const note = textOnly && !trouble.length ? ' · 注意：当前模型不支持图片，发送时会被拒绝' : '';
   contextFileHint('已附加 ' + written.length + ' 项 · 合计 ' + contextFileBudgetText(contextFileTotalBytes())
-    + (trouble.length ? ' · 跳过 ' + trouble.length + ' 项：' + trouble.join('；') : ''),
-    trouble.length ? 'warn' : 'ok');
+    + (trouble.length ? ' · 跳过 ' + trouble.length + ' 项：' + trouble.join('；') : '') + note,
+    trouble.length || textOnly ? 'warn' : 'ok');
 }
 function contextPasteFiles(event) {
   const clipboard = event.clipboardData ?? null;
@@ -2541,6 +2565,12 @@ for (const [id, key, numeric] of [
       const edited = current();
       if (edited.role === 'tool' && !Array.isArray(edited.tool_calls)) { edited.tool_calls = []; edited.tool_call_id = 'self'; }
       else if (edited.role !== 'tool') { delete edited.tool_calls; delete edited.tool_results; delete edited.tool_call_id; delete edited.call_text; }
+      // The reasoning field is hidden for roles that cannot carry it, so a stale value would fail
+      // validation on a field the user can no longer see. Drop it and say so.
+      if (!REASONING_ROLES.includes(edited.role ?? '') && edited.reasoning !== undefined) {
+        delete edited.reasoning;
+        contextFileHint('已清除思考内容：' + (edited.role ?? 'system') + ' 角色不能承载 reasoning', 'warn');
+      }
       renderToolCallField(edited);
     }
     markDirty();

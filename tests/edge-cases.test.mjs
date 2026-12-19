@@ -190,3 +190,78 @@ test('two fabricated exchanges in one preset keep distinct ids and adjacent resu
   assert.equal(new Set(calls).size, 2, 'ids do not collide across entries');
   assert.deepEqual(callsOf(wire), resultsOf(wire), 'order matches: each call answered right after');
 });
+/* ------------------------------------- pairing review (2026-12-19 note) */
+
+test('a multi-call entry cannot name a single tool_call_id', () => {
+  // One explicit id cannot cover several calls; the compiler must answer every call in order.
+  assert.throws(() => validatePreset(presetOf([{ identifier: 't', role: 'tool', content: 'r',
+    tool_calls: [{ name: 'a', id: 'a1' }, { name: 'b', id: 'b1' }], tool_call_id: 'a1' }])), /只能留空或写 self/);
+  // A single call may still pin its own id and keeps working.
+  const single = presetOf([{ identifier: 't', role: 'tool', content: 'r',
+    tool_calls: [{ name: 'a', id: 'only' }], tool_call_id: 'only' }]);
+  validatePreset(single);
+  const wire = wireOf(compilePreset(single, [user('u', 'U')]).messages);
+  assert.deepEqual(callsOf(wire), ['only']);
+  assert.deepEqual(resultsOf(wire), ['only']);
+});
+
+test('a blank per-call result falls back to the shared body before the placeholder', () => {
+  const cases = [
+    { results: ['A', ''], expected: ['A', 'FALLBACK'] },
+    { results: ['A', '   '], expected: ['A', 'FALLBACK'] },
+    { results: undefined, expected: ['FALLBACK', 'FALLBACK'] },
+  ];
+  for (const item of cases) {
+    const preset = presetOf([{ identifier: 't', role: 'tool', content: 'FALLBACK',
+      tool_calls: [{ name: 'a' }, { name: 'b' }], ...(item.results === undefined ? {} : { tool_results: item.results }),
+      tool_call_id: 'self' }]);
+    validatePreset(preset);
+    const wire = wireOf(compilePreset(preset, [user('u', 'U')]).messages);
+    assert.deepEqual(wire.filter(m => m.role === 'tool').map(m => m.content), item.expected);
+  }
+  // With nothing to fall back to, the placeholder keeps the pairing intact.
+  const bare = presetOf([{ identifier: 't', role: 'tool', tool_calls: [{ name: 'a' }], tool_results: [''], tool_call_id: 'self' }]);
+  const wireBare = wireOf(compilePreset(bare, [user('u', 'U')]).messages);
+  assert.deepEqual(wireBare.filter(m => m.role === 'tool').map(m => m.content), ['(no output)']);
+});
+
+test('a trailing assistant entry with reasoning still counts as the prefill', () => {
+  // The reasoning block used to make the tail "not text only", which silently disabled prefill.
+  const mk = prompt => ({ prompts: [{ identifier: 'chatHistory', marker: true, role: 'user' }, prompt], prompt_order: order(['chatHistory', prompt.identifier]) });
+  const withThinking = mk({ identifier: 'tail', role: 'assistant', reasoning: 'think', content: 'continue' });
+  validatePreset(withThinking);
+  assert.equal(compilePreset(withThinking, [user('u', 'Q')]).assistantPrefix.active, true, 'auto detection keeps the prefix');
+  assert.equal(compilePreset(withThinking, [user('u', 'Q')], { forcePrefill: true }).assistantPrefix.active, true, 'the forced path agrees');
+  const tail = compilePreset(withThinking, [user('u', 'Q')]).messages.at(-1);
+  assert.deepEqual(tail.content.map(block => block.type), ['reasoning', 'text']);
+  // Thinking without visible text, or a tool call, is a different turn and never a prefix.
+  assert.equal(compilePreset(mk({ identifier: 't', role: 'assistant', reasoning: 'x' }), [user('u', 'Q')]).assistantPrefix.active, false);
+  assert.equal(compilePreset(mk({ identifier: 't', role: 'tool', reasoning: 'x', content: 'r',
+    tool_calls: [{ name: 'a' }], tool_call_id: 'self' }), [user('u', 'Q')]).assistantPrefix.active, false);
+});
+
+test('the user prefix does not leak into lastusermessage or an image-only turn', () => {
+  const preset = { prompts: [{ identifier: 'chatHistory', marker: true, role: 'user' },
+    { identifier: 'p', role: 'system', content: 'last=[{{lastusermessage}}]' }],
+    prompt_order: order(['chatHistory', 'p']), dsh_user_prefix: 'PRE' };
+  const normal = compilePreset(preset, [user('u', 'ORIGINAL')]);
+  const seen = normal.messages.find(m => m.role === 'system' && String(m.content?.[0]?.text ?? '').includes('last='));
+  assert.equal(String(seen.content[0].text), 'last=[ORIGINAL]', 'the macro sees the real user text');
+  assert.equal(normal.messages.filter(m => m.role === 'user').at(-1).content[0].text, 'PRE' + NL + NL + 'ORIGINAL', 'the outbound copy carries it');
+  // An image-only turn has no text to pollute: the macro stays empty, the prefix is added as text.
+  const imageTurn = [{ id: 'i', role: 'user', content: [{ type: 'image', attachment: { attachmentId: 'sha256:' + 'a'.repeat(64) } }] }];
+  const imageOut = compilePreset(preset, imageTurn);
+  const imageSeen = imageOut.messages.find(m => m.role === 'system' && String(m.content?.[0]?.text ?? '').includes('last='));
+  assert.equal(String(imageSeen.content[0].text), 'last=[]');
+  assert.deepEqual(imageOut.messages.filter(m => m.role === 'user').at(-1).content.map(b => b.type), ['text', 'image']);
+});
+
+test('the prefix renders the same builtin macros the preset uses', () => {
+  const preset = { prompts: [{ identifier: 'chatHistory', marker: true, role: 'user' }],
+    prompt_order: order(['chatHistory']), dsh_user_prefix: '{{user}}/{{lastusermessage}}' };
+  const out = compilePreset(preset, [user('u', 'ORIGINAL')]);
+  assert.equal(out.messages.filter(m => m.role === 'user').at(-1).content[0].text, 'User/ORIGINAL' + NL + NL + 'ORIGINAL');
+  // A prefix that renders empty adds nothing at all.
+  const empty = compilePreset({ ...preset, dsh_user_prefix: '' }, [user('u', 'ORIGINAL')]);
+  assert.equal(empty.messages.filter(m => m.role === 'user').at(-1).content[0].text, 'ORIGINAL');
+});

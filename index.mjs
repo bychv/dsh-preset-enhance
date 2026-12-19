@@ -873,6 +873,8 @@ export async function apply(ctx, config = {}) {
                         last: lastCompilation ?? null,
                         protocolMode: state.protocolMode,
                         connection: connectionInfo,
+                        // Editors use this to warn before an image reaches a text-only model.
+                        imageSupport: await imageSupportOf(ctx, sessionId),
                         protocolSwitched: Boolean(sessionId && protocolObserver.last(sessionId)?.switchedFrom),
                         protocolMismatch: presetProtocolMismatch(state, sessionId, session, protocolObserver, connectionInfo),
                     });
@@ -1787,6 +1789,51 @@ function presetShareAssets(record) {
  * projects such images away without telling anyone, so this reproduces the official admission
  * failure — same code and wording — at the boundary where the plugin hands the request over.
  */
+/**
+ * Whether the session's current model accepts image input, for the editors' non-fatal pre-check.
+ * `null` means the host did not declare the capability, which is not a refusal: the request path
+ * only rejects a model that declares a modality list without 'image'.
+ */
+const imageSupportCache = new Map();
+const IMAGE_SUPPORT_TTL_MS = 15_000;
+async function imageSupportOf(ctx, sessionId) {
+    if (!sessionId)
+        return null;
+    let provider = null;
+    let model = null;
+    try {
+        const selection = connectionSelection(ctx, sessionId);
+        provider = selection?.provider ?? null;
+        model = selection?.model ?? null;
+    }
+    catch {
+        return null;
+    }
+    if (!provider || !model)
+        return null;
+    const key = provider + '/' + model;
+    const cached = imageSupportCache.get(key);
+    if (cached !== undefined && Date.now() - cached.at < IMAGE_SUPPORT_TTL_MS)
+        return cached.value;
+    const llm = (ctx.get?.('llm') ?? ctx.llm);
+    let supportsImages = null;
+    if (typeof llm?.resolveModelInfo === 'function') {
+        try {
+            const info = await llm.resolveModelInfo(provider, model);
+            const modalities = info?.inputModalities;
+            // Undeclared is unknown, not a refusal: the editors must not warn on a guess.
+            supportsImages = Array.isArray(modalities) ? modalities.includes('image') : null;
+        }
+        catch {
+            supportsImages = null;
+        }
+    }
+    const value = { provider, model, supportsImages };
+    if (imageSupportCache.size > 16)
+        imageSupportCache.clear();
+    imageSupportCache.set(key, { at: Date.now(), value });
+    return value;
+}
 async function assertImageInput(ctx, options) {
     const llm = (ctx.get?.('llm') ?? ctx.llm);
     const provider = typeof options.provider === 'string' ? options.provider : undefined;

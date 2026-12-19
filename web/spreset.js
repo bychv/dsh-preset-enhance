@@ -388,6 +388,7 @@ function changePromptRole(identifier, role) {
   const prompt = promptOf(identifier);
   if (roleReadOnlyReason(prompt) || !QUICK_ROLES.some(([value]) => value === role)) return;
   prompt.role = role;
+  dropUnsupportedFields(prompt);
   markPreset(); renderLibrary(); renderChain(); renderInspector();
 }
 /** Pointer sorting keeps the lifted row opaque and moves its gap immediately. */
@@ -1023,9 +1024,31 @@ function contextFileEditor(source, textarea) {
  * Thinking that precedes this entry's message; reaches the wire as DeepSeek's `reasoning_content`.
  * Only roles that can carry it get the field.
  */
+const REASONING_ROLES = ['assistant', 'model', 'tool'];
+
+/**
+ * A role change hides fields the new role cannot carry; keeping their values would fail validation
+ * on input the user can no longer see. The dropped content is named in the status line.
+ */
+function dropUnsupportedFields(prompt) {
+  let dropped = '';
+  if (!REASONING_ROLES.includes(prompt.role ?? '') && prompt.reasoning !== undefined) {
+    delete prompt.reasoning;
+    dropped = '思考内容';
+  }
+  if (prompt.role !== 'tool') {
+    const hadTool = prompt.tool_calls !== undefined || prompt.call_text !== undefined;
+    delete prompt.tool_calls; delete prompt.tool_results; delete prompt.tool_call_id; delete prompt.call_text;
+    if (hadTool) dropped = dropped ? dropped + '、工具调用' : '工具调用';
+  } else if (!Array.isArray(prompt.tool_calls)) {
+    prompt.tool_calls = []; prompt.tool_call_id = 'self';
+  }
+  if (dropped) status('已清除' + dropped + '：当前角色不支持', 'dirty');
+}
+
 function reasoningField(source, isTemplate) {
   const role = isTemplate ? 'system' : source?.role;
-  if (!['assistant', 'model', 'tool'].includes(role ?? '')) return null;
+  if (!REASONING_ROLES.includes(role ?? '')) return null;
   const box = el('div', 'context-file-field');
   box.append(el('p', 'context-file-head', '思考内容（reasoning）'));
   box.append(el('p', 'muted', '会作为 reasoning_content 放在本条正文/工具调用之前发给模型；计入 prompt tokens。'));
@@ -1187,9 +1210,8 @@ function renderInspector() {
     if (!isTemplate && roleReadOnlyReason(source)) return;
     if (isTemplate) { source.role = role.value; templateDirty = true; status('模板未保存', 'dirty'); }
     else {
-      if (role.value === 'tool' && !Array.isArray(source.tool_calls)) { source.tool_calls = []; source.tool_call_id = 'self'; }
-      else if (role.value !== 'tool') { delete source.tool_calls; delete source.tool_results; delete source.tool_call_id; delete source.call_text; }
       source.role = role.value;
+      dropUnsupportedFields(source);
       markPreset(); renderLibrary(); renderChain();
     }
     renderInspector();
