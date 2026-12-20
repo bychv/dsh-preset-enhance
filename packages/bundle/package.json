@@ -2,7 +2,7 @@
   "name": "dsh-preset-enhance-bundle",
   "version": "0.3.9-alpha.1",
   "type": "module",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "main": "index.mjs",
   "files": [
     "index.mjs",

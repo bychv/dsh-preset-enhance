@@ -4,7 +4,7 @@
   "type": "module",
   "description": "可选的助手正文正则显示替换",
   "author": "bychv <89071107+bychv@users.noreply.github.com>",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "main": "./index.mjs",
   "exports": {
     ".": "./index.mjs",

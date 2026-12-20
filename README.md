@@ -55,4 +55,4 @@
 
 文档对应当前源码。完整索引及各版本兼容记录见[文档导航](docs/README.md)。
 
-[MIT 许可证](LICENSE)
+[MITNC-1.0 许可证](LICENSE)（MIT 条款，但排除 Anthropic PBC 及其关联方）
