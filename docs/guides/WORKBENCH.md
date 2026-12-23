@@ -41,7 +41,7 @@ dsh plugin --profile web add dsh-preset-enhance@next
 dsh plugin --profile web add dsh-preset-enhance@0.3.2-rc.2
 ```
 
-当前源码覆盖 DSH `0.2.1`、`0.2.2`、从 `0.2.3-alpha.2` 开始的 `0.2.3` 系列，以及 `0.3.0` 系列（已在沙盒验证 DSH `0.3.0-alpha.1`）。npm 已发布版本的兼容范围以各自的包声明为准，实际验证范围见[兼容记录](../README.md#兼容与验证记录)。
+当前源码支持 DSH `0.2.1`、`0.2.2`、`0.2.3`（从 `alpha.2` 起）、`0.3.0` 和 `0.4.0`（从 `alpha.1` 起）。npm 已发布版本的兼容范围以各自的包声明为准，实际验证范围见[兼容记录](../README.md#兼容与验证记录)。
 
 ## 连接协议与能力范围
 
