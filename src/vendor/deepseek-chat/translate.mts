@@ -5,6 +5,7 @@
  */
 
 import { EMPTY_RESPONSE_CODE, LlmError } from './errors.mjs';
+import type { ResponseIdentity } from './errors.mjs';
 import { DONE } from './sse.mjs';
 import type { ContentBlock, FinishReason, StreamChunk, TokenUsage } from './host-types.mjs';
 import type { WireChunk, WireUsage } from './wire-types.mjs';
@@ -61,7 +62,7 @@ function closeBlock(block: OpenBlock): ContentBlock {
   }
 }
 
-export async function* translate(payloads: AsyncIterable<string>): AsyncGenerator<StreamChunk> {
+export async function* translate(payloads: AsyncIterable<string>, identity: ResponseIdentity = {}): AsyncGenerator<StreamChunk> {
   let nextIndex = 0;
   let textBlock: OpenBlock | undefined;
   let reasoningBlock: OpenBlock | undefined;
@@ -80,10 +81,13 @@ export async function* translate(payloads: AsyncIterable<string>): AsyncGenerato
     if (payload === DONE) {
       for (const block of order) yield { type: 'block-end', index: block.index, block: closeBlock(block) };
       if (pendingUsage) yield { type: 'usage', usage: pendingUsage };
-      const reason: FinishReason = pendingFinish ?? { kind: 'stop' };
-      yield { type: 'finish', reason: reason.kind === 'stop' && order.length === 0
+      const finish: FinishReason = pendingFinish ?? { kind: 'stop' };
+      const reason: FinishReason = finish.kind === 'stop' && order.length === 0
         ? { kind: 'error', failure: { message: 'model returned a completed response with no content', code: EMPTY_RESPONSE_CODE } }
-        : reason };
+        : finish;
+      yield reason.kind === 'error' || reason.kind === 'aborted'
+        ? { type: 'finish', reason: { ...reason, failure: { ...reason.failure, ...identity } } }
+        : { type: 'finish', reason, ...identity };
       return;
     }
     let chunk: WireChunk;

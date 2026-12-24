@@ -3,7 +3,7 @@
  * Upstream basis: dsh-v0.1.6-alpha.2 packages/llm/llm-deepseek/src/protocols/chat-completions/adapter.ts
  * (transport, error mapping, abort and idle handling). MIT licensed; Copyright (c) DeepSeek.
  */
-import { LlmError, httpErrorCode } from './errors.mjs';
+import { LlmError, httpErrorCode, responseIdentity } from './errors.mjs';
 import { preservePartialChatResponse } from '../../lib/chat-refusal.mjs';
 import { activeSafetyCheck } from '../../lib/request-options.mjs';
 import { retainToolCallReasoning } from '../../lib/tool-history.mjs';
@@ -100,12 +100,14 @@ export class DeepSeekChatAdapter {
         return error;
     }
     /** Rebuild one of our failures through the factory so the host class carries the same facts. */
-    rewrap(error) {
+    rewrap(error, identity) {
         return this.fail(error.message, error.code, {
+            ...identity,
             cause: error,
             ...error.status === undefined ? {} : { status: error.status },
             ...error.providerRetryAfterMs === undefined ? {} : { providerRetryAfterMs: error.providerRetryAfterMs },
             ...error.requestId === undefined ? {} : { requestId: error.requestId },
+            ...error.traceId === undefined ? {} : { traceId: error.traceId },
             ...error.offloadImages === undefined ? {} : { offloadImages: error.offloadImages },
         });
     }
@@ -122,7 +124,7 @@ export class DeepSeekChatAdapter {
         const upstream = options.signal === undefined
             ? consumer.signal
             : AbortSignal.any([options.signal, consumer.signal]);
-        const idle = { timedOut: false };
+        const idle = { timedOut: false, identity: {} };
         let exhausted = false;
         let iterator;
         try {
@@ -137,22 +139,24 @@ export class DeepSeekChatAdapter {
             }
         }
         catch (error) {
+            const details = { cause: error, ...idle.identity };
             if (idle.timedOut) {
-                throw this.fail('DeepSeek stream idle timeout after ' + connection.streamIdleTimeoutMs + 'ms', 'TIMEOUT', { cause: error });
+                throw this.fail('DeepSeek stream idle timeout after ' + connection.streamIdleTimeoutMs + 'ms', 'TIMEOUT', details);
             }
             if (options.signal?.aborted === true) {
-                throw this.fail('DeepSeek request aborted by caller', 'ABORTED', { cause: error });
+                throw this.fail('DeepSeek request aborted by caller', 'ABORTED', details);
             }
             if (error instanceof LlmError) {
                 // A serializer/pricing failure reaches this normalization too: rebuild it through the
                 // factory so the host recognizes the class and keeps the code instead of UNKNOWN.
-                if (this.dependencies.createError !== undefined)
-                    throw this.rewrap(error);
+                if (this.dependencies.createError !== undefined || idle.identity.requestId !== undefined || idle.identity.traceId !== undefined) {
+                    throw this.rewrap(error, idle.identity);
+                }
                 throw error;
             }
             if (typeof error === 'object' && error !== null && this.produced.has(error))
                 throw error;
-            throw this.fail('DeepSeek API stream from ' + connection.baseURL + ' failed', 'TRANSPORT', { cause: error });
+            throw this.fail('DeepSeek API stream from ' + connection.baseURL + ' failed', 'TRANSPORT', details);
         }
         finally {
             // The consumer controller owns termination for every exit path.
@@ -264,6 +268,8 @@ export class DeepSeekChatAdapter {
                     throw error;
                 throw this.fail('DeepSeek API request to ' + connection.baseURL + ' failed', 'TRANSPORT', { cause: error });
             }
+            const identity = responseIdentity(response.headers);
+            idle.identity = identity;
             if (!response.ok) {
                 let message = 'DeepSeek API error (HTTP ' + response.status + ')';
                 let providerError;
@@ -282,24 +288,25 @@ export class DeepSeekChatAdapter {
                 // attempt used and re-serializes once, uploading again before the second dispatch. No
                 // response bytes were consumed, so this bounded retry is not a stream restart, and it
                 // never flips a downgraded base64 request back to the Files representation.
-                if (requestFiles !== undefined && await requestFiles.retry(detail))
+                if (requestFiles !== undefined && await requestFiles.retry(detail)) {
+                    idle.identity = {};
                     continue;
+                }
                 if (requestFiles !== undefined)
                     message = requestFiles.errorMessage(response.status, message, detail);
                 const delay = providerRetryAfterMs(response.headers.get('retry-after'));
-                const id = response.headers.get('x-request-id') ?? response.headers.get('x-deepseek-request-id') ?? undefined;
                 throw this.fail(message, httpErrorCode(response.status, providerError ?? {}), {
                     cause: new Error(rawResponse.length > 0 ? rawResponse : 'DeepSeek HTTP ' + response.status),
                     status: response.status,
                     ...delay === undefined ? {} : { providerRetryAfterMs: delay },
-                    ...id === undefined || id.length === 0 ? {} : { requestId: id },
+                    ...identity,
                 });
             }
             const reviewed = activeSafetyCheck() === 'high' ? response : preservePartialChatResponse(response);
             if (reviewed.body === null)
-                throw this.fail('DeepSeek API returned no response body', 'EMPTY_RESPONSE');
+                throw this.fail('DeepSeek API returned no response body', 'EMPTY_RESPONSE', identity);
             const sseBody = reviewed.body.pipeThrough(idleTimeoutStream(connection.streamIdleTimeoutMs, idle));
-            yield* translate(parseSse(sseBody));
+            yield* translate(parseSse(sseBody), identity);
             return;
         }
     }

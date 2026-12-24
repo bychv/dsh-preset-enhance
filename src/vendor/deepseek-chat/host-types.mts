@@ -4,6 +4,8 @@
  * Upstream is MIT licensed; Copyright (c) DeepSeek. Adapted for DSH 0.1.7-alpha.1.
  */
 
+import type { LlmErrorDetails, ResponseIdentity } from './errors.mjs';
+
 /*
  * Minimal structural replica of the DSH 0.1.7-alpha.1 host LLM surface consumed and
  * returned by this adapter. The plugin has no build-time @deepseek-ai/* dependency, and
@@ -123,7 +125,7 @@ export type StreamChunk =
   | { type: 'tool-call-delta'; index: number; id: string; name?: string; argumentsDelta: string }
   | { type: 'block-end'; index: number; block: ContentBlock }
   | { type: 'usage'; usage: TokenUsage }
-  | { type: 'finish'; reason: FinishReason; replayState?: ReplayEnvelope };
+  | ({ type: 'finish'; reason: FinishReason; replayState?: ReplayEnvelope } & ResponseIdentity);
 
 export interface ReplayEnvelope { response: unknown; blocks?: readonly unknown[] }
 export interface LlmProviderInfo { id: string; name: string }
@@ -186,5 +188,5 @@ export type AttributionHeaders = () => Record<string, string>;
 export type LlmErrorFactory = (
   message: string,
   code: string,
-  details?: { cause?: unknown; status?: number; providerRetryAfterMs?: number; requestId?: string; offloadImages?: number },
+  details?: LlmErrorDetails,
 ) => Error;

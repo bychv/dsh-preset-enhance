@@ -3,6 +3,12 @@ export const QUOTA_EXCEEDED_CODE = 'QUOTA_EXCEEDED';
 export const CONTEXT_WINDOW_EXCEEDED_CODE = 'CONTEXT_WINDOW_EXCEEDED';
 export const IMAGE_OFFLOAD_REQUIRED_CODE = 'IMAGE_OFFLOAD_REQUIRED';
 export const EMPTY_RESPONSE_CODE = 'EMPTY_RESPONSE';
+export function responseIdentity(headers) {
+    const requestId = ['x-ds-request-id', 'request-id', 'x-request-id', 'x-deepseek-request-id']
+        .map(name => headers.get(name)).find(Boolean);
+    const traceId = headers.get('x-ds-trace-id');
+    return { ...(requestId ? { requestId } : {}), ...(traceId ? { traceId } : {}) };
+}
 /**
  * Error shape the host llm service understands: a stable code plus optional
  * provider details. Mirrors @deepseek-ai/dsh-llm LlmError (structural copy).
@@ -12,6 +18,7 @@ export class LlmError extends Error {
     status;
     providerRetryAfterMs;
     requestId;
+    traceId;
     offloadImages;
     /**
       * Serializable facts the host reads off the live error: agent-loop normalizes a turn failure
@@ -27,6 +34,7 @@ export class LlmError extends Error {
         this.status = details.status;
         this.providerRetryAfterMs = details.providerRetryAfterMs;
         this.requestId = details.requestId;
+        this.traceId = details.traceId;
         this.offloadImages = details.offloadImages;
         this.failure = Object.freeze({
             message,
@@ -34,6 +42,7 @@ export class LlmError extends Error {
             ...details.status === undefined ? {} : { status: details.status },
             ...details.providerRetryAfterMs === undefined ? {} : { providerRetryAfterMs: details.providerRetryAfterMs },
             ...details.requestId === undefined ? {} : { requestId: details.requestId },
+            ...details.traceId === undefined ? {} : { traceId: details.traceId },
             ...details.offloadImages === undefined ? {} : { offloadImages: details.offloadImages },
         });
     }

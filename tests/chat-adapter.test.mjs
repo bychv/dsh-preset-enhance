@@ -49,7 +49,7 @@ function sseResponse(payloads, options = {}) {
       for (let index = 0; index < bytes.length; index += chunkSize) controller.enqueue(bytes.slice(index, index + chunkSize));
       controller.close();
     },
-  }), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  }), { status: 200, headers: { 'content-type': 'text/event-stream', ...options.headers } });
 }
 
 /** A stream that yields one event and then stalls forever (idle-timeout probe). */
@@ -454,6 +454,25 @@ test('HTTP failures map to stable codes with provider detail', async () => {
   }
   const parts = makeAdapter(() => new Response('gateway text', { status: 502 }));
   await assert.rejects(collect(parts.adapter.stream(baseOptions())), (error) => error.code === 'SERVER' && error.message.includes('HTTP 502'));
+});
+
+test('official response identifiers follow the success, refusal and transport failure shapes of DSH 0.4', async () => {
+  const headers = { 'x-ds-request-id': 'official-request', 'request-id': 'gateway-request', 'x-ds-trace-id': 'official-trace' };
+  const identity = { requestId: 'official-request', traceId: 'official-trace' };
+  const stopped = makeAdapter(sseResponse([textChunk('reply'), '[DONE]'], { headers }));
+  assert.deepEqual((await collect(stopped.adapter.stream(baseOptions()))).at(-1), {
+    type: 'finish', reason: { kind: 'stop' }, ...identity,
+  });
+  const refused = makeAdapter(sseResponse([{ choices: [{ finish_reason: 'content_filter' }] }, '[DONE]'], { headers }));
+  const failure = (await collect(refused.adapter.stream(baseOptions()))).at(-1).reason.failure;
+  assert.equal(failure.requestId, identity.requestId);
+  assert.equal(failure.traceId, identity.traceId);
+  const cut = makeAdapter(sseResponse([textChunk('incomplete')], { headers }));
+  await assert.rejects(collect(cut.adapter.stream(baseOptions())), error =>
+    error.failure?.requestId === identity.requestId && error.failure?.traceId === identity.traceId);
+  const gateway = makeAdapter(new Response('', { status: 503, headers: { 'x-ds-trace-id': identity.traceId } }));
+  await assert.rejects(collect(gateway.adapter.stream(baseOptions())), error =>
+    error.failure?.requestId === undefined && error.failure?.traceId === identity.traceId);
 });
 
 test('usage mapping keeps counts disjoint and omits an inconsistent total', () => {

@@ -36,6 +36,7 @@ DSH `0.4.0-alpha.1` 的兼容检查会拒绝仅声明到 `0.3.0` 的旧包。更
 
 | 文档 | 范围 |
 | --- | --- |
+| [DSH 0.4.0 兼容记录](compatibility/DSH_0.4.0_COMPATIBILITY.md) | 宿主源码对照、输出上限、Chat 响应诊断与沙盒验证 |
 | [DSH 0.2.3 兼容记录](compatibility/DSH_0.2.3_COMPATIBILITY.md) | 双包兼容范围、增量系统提示词与沙盒请求验证 |
 | [2026-12-11 工具历史缺失思考审计](testing/2026-12-11-MISSING_REASONING.md) | 原版历史来源、输出侧修复、停用插件后的持久历史回放与官方接口验证 |
 | [0.3.7 RC 发版前自检](testing/2026-11-04-RC_PREFLIGHT.md) | 新增附件、alpha.3 宿主、双包发布清单与验证边界 |
