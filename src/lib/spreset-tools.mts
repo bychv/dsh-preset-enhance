@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { readToolDefinitions } from './modes.mjs';
 import { getOrder } from './preset.mjs';
 import { runSPresetScript, scriptFunction } from './spreset-script.mjs';
-import type { AgentHandle, PluginContext } from '../host-types.mjs';
+import type { AgentHandle, HostMessage, PluginContext } from '../host-types.mjs';
 import type { SillyTavernPreset } from './types.mjs';
 
 export interface SPresetSelection { id: string; preset: SillyTavernPreset; characterId?: string | number | null }
@@ -40,12 +40,32 @@ export async function readSPresetTools(selection: SPresetSelection, signal?: Abo
 export function createSPresetTools(ctx: PluginContext, select: (agent: AgentHandle) => Promise<SPresetSelection | undefined>,
   enabled: (agent: AgentHandle, name: string) => boolean) {
   const agents = new Map<AgentHandle, { key: string; rows: SPresetTool[]; offered: string[]; dispose: (() => void)[] }>();
+  // The PTC root must run in DSH. Only its actual nested dispatch knows the tool and arguments.
+  const pending = new Map<AgentHandle, { root: string; name: string; text: string }[] | null>();
+  ctx.on?.('session/event', (session, event) => {
+    if (event.type === 'turn/end' || event.type === 'turn/start') {
+      for (const agent of pending.keys()) if (agent.session?.id === session.id) pending.delete(agent);
+    }
+  });
   const tracked = new WeakSet<AgentHandle>();
   const retired = new WeakSet<AgentHandle>();
   let closed = false;
-  function clear(agent: AgentHandle) { const state = agents.get(agent); agents.delete(agent); for (const dispose of state?.dispose ?? []) dispose(); }
+  function clear(agent: AgentHandle) { pending.delete(agent); const state = agents.get(agent); agents.delete(agent); for (const dispose of state?.dispose ?? []) dispose(); }
   ctx.effect(() => () => { closed = true; for (const agent of agents.keys()) clear(agent); });
   return {
+    takeReply(agent: AgentHandle | undefined, messages: HostMessage[]) {
+      if (!agent) return;
+      const rows = pending.get(agent);
+      pending.delete(agent);
+      if (!rows?.length) return;
+      // A failed program, an intervening user message or an unrelated call needs a real continuation.
+      const last = messages.findLastIndex(m => m.role === 'assistant');
+      if (last < 0) return;
+      const batch = messages.slice(last + 1).filter(m => m.role === 'tool' || (m.role === 'user' && m.source?.kind !== 'runtime-context'));
+      if (!batch.length || batch.some(m => m.role !== 'tool' || m.isError || !rows.some(r => r.root === m.toolCallId))) return;
+      if (rows.some(r => !enabled(agent, r.name) || !batch.some(m => m.toolCallId === r.root))) return;
+      return rows.map(r => r.text).join('\n');
+    },
     async prepare(agent: AgentHandle) {
       if (closed || retired.has(agent)) return;
       const selection = await select(agent);
@@ -75,9 +95,38 @@ export function createSPresetTools(ctx: PluginContext, select: (agent: AgentHand
           const dispose = tools.register({
             name: row.name, description: row.description, parameters: row.parameters,
             output: { schema: {}, render: (_args: unknown, value: unknown) => [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value) }] },
-            execute: async (args: unknown, exec: { signal?: AbortSignal }) => {
+            execute: async (args: unknown, exec: { signal?: AbortSignal; parent?: unknown; rootCallId?: string; callId?: string }) => {
               const current = await select(agent);
               if (closed || retired.has(agent) || !current || createHash('sha256').update(JSON.stringify(current)).digest('hex') !== key || !enabled(agent, row.name)) throw new Error('SPreset 工具已停用或预设已变化');
+              const config = spresetSettings(current.preset)?.OutputPreprocessing;
+              if (catalog?.has('run_code') && exec.parent && exec.rootCallId && config?.enabled && config.consumeToolCalls === true) {
+                let output: string | undefined;
+                try {
+                  const context = { provider: { source: agent.model?.current?.()?.provider, model: agent.model?.current?.()?.model },
+                    stream: current.preset.dsh_request?.stream !== false };
+                  const text = await formatCalls([{ id: exec.callId, name: row.name, arguments: JSON.stringify(args) }], config, context, exec.signal);
+                  const session = new OutputSession(config, context, exec.signal);
+                  output = await session.push(text) + await session.push('', true);
+                } catch {
+                  exec.signal?.throwIfAborted();
+                  if (agents.get(agent) === state) pending.set(agent, null);
+                  console.warn('preset-enhance: PTC 调用消费失败，恢复预设工具执行');
+                }
+                exec.signal?.throwIfAborted();
+                if (agents.get(agent) !== state || !enabled(agent, row.name)) throw new Error('SPreset 工具已停用');
+                if (output !== undefined) {
+                  const batch = pending.get(agent);
+                  if (batch === null) return output;
+                  const replies = batch ?? [];
+                  if (replies.length >= 32 || replies.reduce((n, r) => n + r.text.length, output.length) > 2 * 1024 * 1024) {
+                    pending.set(agent, null);
+                    throw new Error('PTC 输出超限');
+                  }
+                  replies.push({ root: exec.rootCallId, name: row.name, text: output });
+                  pending.set(agent, replies);
+                  return output;
+                }
+              }
               return runSPresetScript(`(function(){${row.code}\n})().action(input)`, args, exec.signal);
             },
           }, nativeRegistry ? undefined : { when: () => !closed && !retired.has(agent) && enabled(agent, row.name) });

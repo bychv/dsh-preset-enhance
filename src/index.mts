@@ -419,6 +419,18 @@ const chatConnection = () => {
     const modeId = sessionModeId(session);
     const exclusive = isPresetMode(modeId);
     const incoming = options.messages ?? [];
+    const reply = spresetTools.takeReply(ctx.agents?.get(sessionId), incoming);
+    if (reply !== undefined) {
+      options.signal?.throwIfAborted();
+      onDispatch();
+      if (reply) {
+        yield { type: 'block-start', index: 0, blockType: 'text' };
+        yield { type: 'text-delta', index: 0, text: reply };
+        yield { type: 'block-end', index: 0, block: { type: 'text', text: reply } };
+      }
+      yield { type: 'finish', reason: { kind: 'stop' } };
+      return;
+    }
     const history = exclusive ? presetModeHistory(incoming) : incoming;
     const observed = catalogFromTools(options.tools);
     const initial = await store.snapshot();
@@ -595,9 +607,9 @@ const chatConnection = () => {
     }
 
     const spreset = compiled && requestRecord ? spresetSettings(requestRecord.preset) : undefined;
-    if (spreset?.OutputPreprocessing?.enabled && spreset.OutputPreprocessing.consumeToolCalls && filteredTools.some(tool => tool.name === 'run_code')) {
-      throw new Error('实验性 SPreset 调用消费暂不支持 PTC，请切换到原生工具模式或关闭消费');
-    }
+    // Never consume the program source as if it were a preset tool's arguments.
+    const outputSettings = spreset?.OutputPreprocessing?.consumeToolCalls && filteredTools.some(t => t.name === 'run_code')
+      ? { ...spreset, OutputPreprocessing: { ...spreset.OutputPreprocessing, consumeToolCalls: false } } : spreset;
     const request = routedRequest({ ...options, ...(requestSettings?.maxTokens ? { maxTokens: requestSettings.maxTokens } : {}) }, messages, filteredTools);
     // The compatibility bridge is chat-completions only: under the Messages mode it
     // must never arm, so an unadapted prefix is never sent.
@@ -629,7 +641,7 @@ const chatConnection = () => {
       let convertedByBridge = false;
       const source = dispatch(() => ctx.llm.stream(request), converted => { convertedByBridge = converted; },
         releaseBeta?.registry);
-      const content = consumeSPresetStream(source, spreset, {
+      const content = consumeSPresetStream(source, outputSettings, {
         provider: { source: request.provider, model: request.model },
         stream: requestSettings?.stream !== false,
       }, options.signal);

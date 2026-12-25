@@ -138,3 +138,36 @@ test('formatter failure flushes the original held body before restoring calls',a
  const rows=await collect([{type:'block-start',index:2,blockType:'text'},{type:'text-delta',index:2,text:'Held text'},...call(),finish('tool-calls')],s);
  assert.equal(rows.find(c=>c.block?.type==='text').block.text,'Held text');assert.ok(rows.some(c=>c.type==='tool-call-delta'));
 });
+
+test('PTC consumption requires the matching successful program and expires on interruption', async () => {
+  let tool, listener, allowed = true;
+  const selection = { id: 'p', preset: preset() };
+  const agent = { session: { id: 'ptc' }, ctx: { tools: {
+    getAll: () => [{ name: 'run_code' }],
+    register(def) { tool = def; return () => {}; },
+  } } };
+  const manager = createSPresetTools({ effect: fn => fn(), on: (_, fn) => { listener = fn; } },
+    async () => selection, () => allowed);
+  await manager.prepare(agent);
+  const dispatch = () => tool.execute({ content: 'reply' }, { parent: {}, rootCallId: 'root', callId: 'inner' });
+  const history = [{ role: 'assistant' }, { role: 'tool', toolCallId: 'root' }];
+  assert.equal(await dispatch(), 'reply');
+  assert.equal(manager.takeReply(agent, history), 'reply');
+  assert.equal(manager.takeReply(agent, history), undefined);
+  for (const tail of [[{ ...history[1], isError: true }], [{ role: 'tool', toolCallId: 'other' }],
+    [history[1], { role: 'user' }], [history[1], { role: 'tool', toolCallId: 'other' }]]) {
+    await dispatch();
+    assert.equal(manager.takeReply(agent, [history[0], ...tail]), undefined);
+  }
+  await dispatch();
+  listener(agent.session, { type: 'turn/end' });
+  assert.equal(manager.takeReply(agent, history), undefined);
+  await dispatch();
+  allowed = false;
+  assert.equal(manager.takeReply(agent, history), undefined);
+  allowed = true;
+  selection.preset.extensions.SPreset.OutputPreprocessing.consumeToolCalls = false;
+  await manager.prepare(agent);
+  assert.deepEqual(await dispatch(), { accepted: 'reply' });
+  assert.equal(manager.takeReply(agent, history), undefined);
+});
