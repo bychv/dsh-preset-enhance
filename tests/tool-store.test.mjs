@@ -59,7 +59,7 @@ test('a legacy state without the new fields keeps its flat policies and gains cu
   assert.deepEqual(state.modeToolPolicies, { standard: { read_file: false, shell: true } });
   assert.deepEqual(state.sessionToolPolicies, { 'session-1': { read_file: true } });
   assert.deepEqual(state.toolCatalogs, { standard: [{ name: 'read_file', description: 'Read a file' }] });
-  assert.deepEqual(state.autoEnableModes, ['st-preset']);
+  assert.deepEqual(state.autoEnableModes, ['st-preset', 'st-preset-ptc']);
 
   // the stored flat policies keep deciding exactly as before the upgrade
   const snapshot = toolPolicySnapshot(state);

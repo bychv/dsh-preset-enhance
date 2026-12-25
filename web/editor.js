@@ -517,17 +517,18 @@ function renderAutoModes() {
   $('auto-mode-list').replaceChildren();
   for (const mode of state.agentModes ?? []) {
     const label = document.createElement('label');
-    label.className = `check-entry ${mode.id === 'st-preset' ? 'locked' : ''}`;
+    const locked = mode.id === 'st-preset' || mode.id === 'st-preset-ptc';
+    label.className = `check-entry ${locked ? 'locked' : ''}`;
     const input = document.createElement('input');
     input.type = 'checkbox';
     input.dataset.mode = mode.id;
-    input.checked = mode.id === 'st-preset' || state.autoEnableModes?.includes(mode.id);
-    input.disabled = mode.id === 'st-preset' || !!mode.broken;
+    input.checked = locked || state.autoEnableModes?.includes(mode.id);
+    input.disabled = locked || !!mode.broken;
     input.onchange = markAutoModesDirty;
     const text = document.createElement('span');
     text.textContent = mode.name;
     const small = document.createElement('small');
-    small.textContent = mode.broken ? `不可用：${mode.broken}` : mode.id === 'st-preset' ? '专用模式，始终自动注入' : mode.id;
+    small.textContent = mode.broken ? `不可用：${mode.broken}` : locked ? '专用模式，自动启用预设' : mode.id;
     text.append(small);
     label.append(input, text);
     $('auto-mode-list').append(label);

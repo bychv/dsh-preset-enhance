@@ -31,7 +31,7 @@ import { createProtocolObserver } from './lib/protocol.mjs';
 import { connectionSelection, selectConnection, sessionConnection, writeConnectionProtocol } from './lib/connection.mjs';
 import { installToolRestrictions } from './lib/tool-restrictions.mjs';
 import { disposeRegexRunner, getRegexRunner } from './lib/regex-runner.mjs';
-import { createPresetModeController, modeCapability, readModeToolCatalog, readToolDefinitions, readToolSchemas } from './lib/modes.mjs';
+import { AUTO_PRESET_MODE_IDS, PRESET_MODE_ID, PRESET_PTC_MODE_ID, createPresetModeController, isPresetMode, modeCapability, readModeToolCatalog, readToolDefinitions, readToolSchemas, withPtcPrompt } from './lib/modes.mjs';
 import { attributionHeaders, createDeepSeekChatAdapter, DEEPSEEK_CHAT_PROVIDER_ID, DeepSeekFileStore, deepSeekFilesIndexPath, resolveChatConnection, resolveRequestImageTarget, serializeRequest, } from './vendor/deepseek-chat/index.mjs';
 import { adaptPresetForMessages } from './lib/messages.mjs';
 import { applyPromptRegex, planRegexScript, PREFILL_DEPTH, readPromptRegexOptions, readRegexScripts, regexName } from './lib/prompt-regex.mjs';
@@ -41,7 +41,7 @@ import { OUTPUT_EXTRACTION_PROMPT_TEMPLATE } from './lib/output-extractor.mjs';
 import { normalizeToolGroups, normalizeToolPreset, normalizeToolSelection, assertPresetGroupIds, toolPolicySnapshot, effectiveToolEnabled, effectiveToolPolicy, remapToolPackage, editableToolCatalog, presetReferenceCounts, unresolvedToolRefs, resetPresetSelections, exportToolsSection, TOOL_PRESET_LIMIT, } from './lib/tool-presets.mjs';
 export const name = 'preset-enhance';
 export const inject = ['llm', 'sessions', 'webServer', 'commands', 'tools', 'agentPresets', 'agents'];
-export const AGENT_PRESET_ID = 'st-preset';
+export const AGENT_PRESET_ID = PRESET_MODE_ID;
 const BASE = '/preset-enhance';
 const DSH_SYSTEM_PROMPT = '@deepseek-ai/dsh-system-prompt';
 const digest = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -287,6 +287,21 @@ export async function apply(ctx, config = {}) {
             }
         }
     }
+    if (!startupError && presetModeCapability.declarative && ctx.tools?.getAll && !ctx.tools.schemas) {
+        const ptc = createPresetModeController(ctx, {
+            standardId: 'ptc', id: PRESET_PTC_MODE_ID, name: '预设模式（PTC）', order: 5,
+            description: '自动加载预设，使用 PTC 工具集。',
+        });
+        if (ptc.standard()) {
+            try {
+                await ptc.register();
+                ctx.effect(() => () => ptc.dispose(), 'preset-enhance: PTC preset mode registration');
+            }
+            catch (error) {
+                console.warn('preset-enhance: 无法注册预设模式（PTC）', error);
+            }
+        }
+    }
     let policySnapshot = toolPolicySnapshot();
     let deepseekSafetyCheck = 'omit';
     let stripHarnessHeaders = false;
@@ -375,7 +390,7 @@ export async function apply(ctx, config = {}) {
         const templateCatalog = templateRegistry.service.list();
         const connectionInfo = sessionConnection(ctx, sessionId, options.provider);
         const modeId = sessionModeId(session);
-        const exclusive = modeId === AGENT_PRESET_ID;
+        const exclusive = isPresetMode(modeId);
         const incoming = options.messages ?? [];
         const history = exclusive ? presetModeHistory(incoming) : incoming;
         const observed = catalogFromTools(options.tools);
@@ -527,7 +542,9 @@ export async function apply(ctx, config = {}) {
         const policy = effectiveToolPolicy(policySnapshot, sessionId, modeId, options.tools);
         const filteredTools = filterTools(options.tools, policy);
         const toolsChanged = (options.tools?.length ?? 0) !== filteredTools.length;
-        const compiledMessages = compiled?.messages ?? history;
+        const baseMessages = compiled?.messages ?? history;
+        const compiledMessages = modeId === PRESET_PTC_MODE_ID
+            ? withPtcPrompt(incoming, baseMessages, filteredTools) : baseMessages;
         // Preset context files are materialized per request. The compiled result carries their
         // identity only, so a cached per-session compilation never duplicates the bytes.
         // Check modality before admission so a text-only model never uploads or normalizes images it
@@ -799,7 +816,7 @@ export async function apply(ctx, config = {}) {
                         sidePresetMode: state.sidePresetMode,
                         sidePresetId: state.sidePresetId,
                         sidePresetSince: state.sidePresetSince,
-                        presetMode: liveMode === AGENT_PRESET_ID,
+                        presetMode: isPresetMode(liveMode),
                         sessionMode: liveMode,
                         protocol: sessionId ? protocolObserver.last(sessionId) ?? null : null,
                         connectionChoice: connectionSelection(ctx, sessionId),
@@ -882,12 +899,13 @@ export async function apply(ctx, config = {}) {
                     const mode = sessionModeId(session) || (!session ? String(body.modeId ?? '') : '') || ctx.agentPresets?.defaultId || '';
                     const connection = sessionConnection(ctx, sessionId);
                     const protocol = connectionProtocolFor(current, connection);
-                    let history = previewHistory(ctx, body);
+                    const incoming = session?.deriveMessages?.() ?? [];
+                    let history = previewHistory(incoming, mode, body);
                     const controller = new AbortController();
                     res.on?.('close', () => controller.abort(new Error('预览已取消')));
-                    const dshSystemTemplate = mode !== AGENT_PRESET_ID && dshSystemPromptEnabled(body.preset)
+                    const dshSystemTemplate = !isPresetMode(mode) && dshSystemPromptEnabled(body.preset)
                         ? await readDshSystemTemplate(ctx, sessionId, mode, controller.signal) : undefined;
-                    if (mode !== AGENT_PRESET_ID && dshSystemPromptEnabled(body.preset) && !dshSystemTemplate?.available && (Object.hasOwn(body.preset.dsh_system_prompt_templates ?? {}, mode) || Object.hasOwn(body.preset.dsh_system_prompt_sections ?? {}, mode)))
+                    if (!isPresetMode(mode) && dshSystemPromptEnabled(body.preset) && !dshSystemTemplate?.available && (Object.hasOwn(body.preset.dsh_system_prompt_templates ?? {}, mode) || Object.hasOwn(body.preset.dsh_system_prompt_sections ?? {}, mode)))
                         throw new Error('当前无法读取 DSH 提示词服务，无法展开自定义模式模板');
                     if (dshSystemTemplate?.available)
                         history = withoutDshPrompt(history);
@@ -907,15 +925,16 @@ export async function apply(ctx, config = {}) {
                     const references = resolveTemplateBindings(body.preset, prepared.catalog, new Set(getOrder(body.preset, options.characterId).filter(i => i.enabled).map(i => i.identifier))).references;
                     const key = compilationKey(body.preset, history, { ...options, forcePrefill: current.forcePrefill }, protocol, references, prepared.bodies);
                     const compiled = compilePreset(body.preset, history, { ...options, seed: key, templateCatalog: prepared.catalog, dynamicBodies: prepared.bodies, dshSystemTemplate, forcePrefill: current.forcePrefill === true });
-                    const adapted = adaptPresetForMessages(compiled.messages);
-                    const result = { ...compiled, messages: adapted.messages,
-                        ...(protocol === 'messages' ? { assistantPrefix: { active: false }, warnings: [...compiled.warnings, ...adapted.notes] } : {}) };
                     const selection = connectionSelection(ctx, sessionId);
                     const provider = selection.provider ?? connection?.provider ?? '';
                     const agent = ctx.agents?.get(sessionId);
                     const scopedTools = agent?.ctx?.tools;
                     const agentTools = scopedTools?.schemas || scopedTools?.getAll ? readToolSchemas(scopedTools, agent) : undefined;
                     const tools = filterTools(agentTools ?? [], effectiveToolPolicy(toolPolicySnapshot(current), sessionId, mode, agentTools));
+                    const previewMessagesWithTools = mode === PRESET_PTC_MODE_ID ? withPtcPrompt(incoming, compiled.messages, tools) : compiled.messages;
+                    const adapted = adaptPresetForMessages(previewMessagesWithTools);
+                    const result = { ...compiled, messages: adapted.messages,
+                        ...(protocol === 'messages' ? { assistantPrefix: { active: false }, warnings: [...compiled.warnings, ...adapted.notes] } : {}) };
                     let callConfig = { provider, model: selection.model ?? '', reasoningEffort: selection.reasoningEffort ?? undefined };
                     if (ctx.llm.resolveCallConfig && provider === DEEPSEEK_CHAT_PROVIDER_ID) {
                         callConfig = await ctx.llm.resolveCallConfig(callConfig, controller.signal);
@@ -948,8 +967,10 @@ export async function apply(ctx, config = {}) {
                         result.warnings.push('当前适配器未提供纯序列化预览；显示适配器输入，实际发送后可查看最终 Raw');
                     if (!agentTools)
                         result.warnings.push('当前会话工具范围尚未建立；以发送时的工具列表为准');
-                    if (mode !== AGENT_PRESET_ID && dshSystemPromptEnabled(body.preset) && !dshSystemTemplate?.available)
+                    if (!isPresetMode(mode) && dshSystemPromptEnabled(body.preset) && !dshSystemTemplate?.available)
                         result.warnings.push('当前无法读取 DSH 提示词服务；宿主提示词以实际请求为准');
+                    if (mode === PRESET_PTC_MODE_ID)
+                        result.warnings.push('PTC 工具说明按发送时的工具集合生成，以实际请求为准');
                     return respond(res, 200, { ...result, raw, source, snapshotId: randomUUID(), displayMessages: previewMessages(JSON.parse(raw), messageOrigins(result.messages)),
                         previewHistoryIds: history.map(m => m.id), at: new Date().toISOString() });
                 }
@@ -1422,7 +1443,7 @@ export async function apply(ctx, config = {}) {
                             throw new Error('自动启用模式列表包含未知模式');
                         }
                         const previous = new Set(state.autoEnableModes);
-                        const selected = [...new Set([AGENT_PRESET_ID, ...body.modes])];
+                        const selected = [...new Set([...AUTO_PRESET_MODE_IDS, ...body.modes])];
                         const now = Date.now();
                         for (const id of selected)
                             if (!previous.has(id))
@@ -1430,7 +1451,8 @@ export async function apply(ctx, config = {}) {
                         for (const id of Object.keys(state.autoEnableSince))
                             if (!selected.includes(id))
                                 delete state.autoEnableSince[id];
-                        state.autoEnableSince[AGENT_PRESET_ID] = 0;
+                        for (const id of AUTO_PRESET_MODE_IDS)
+                            state.autoEnableSince[id] = 0;
                         state.autoEnableModes = selected;
                         state.revision++;
                         return { revision: state.revision, modes: selected };
@@ -2398,11 +2420,8 @@ function regexTestResult(body) {
         result: { before: text, after: ran.text, applied: ran.applied, changed: ran.text !== text },
     };
 }
-function previewHistory(ctx, body) {
-    const session = ctx.sessions.get(body.sessionId);
-    const derived = session?.deriveMessages?.() ?? [];
-    const exclusive = sessionModeId(session) === AGENT_PRESET_ID;
-    const history = exclusive || !dshSystemPromptEnabled(body.preset) ? presetModeHistory(derived) : derived;
+function previewHistory(derived, mode, body) {
+    const history = isPresetMode(mode) || !dshSystemPromptEnabled(body.preset) ? presetModeHistory(derived) : derived;
     return body.input ? [...history, {
             id: 'preview-user',
             role: 'user',

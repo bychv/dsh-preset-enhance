@@ -2,6 +2,7 @@ import { mkdir, readFile, readdir, stat } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
 import { atomicFilePath, cleanAtomicTemps, isErrno, withWriterLock, writeAtomicFile } from './atomic-file.mjs';
 import { normalizeToolState } from './tool-presets.mjs';
+import { AUTO_PRESET_MODE_IDS } from './modes.mjs';
 import { createDefaultSPresetLibrary, normalizeSPresetEditor, normalizeSPresetLibrary } from './s-preset-library.mjs';
 import type { PresetState, SessionVariables, SubagentPresetMode, ToolCatalogRow, ToolPolicy } from './types.mjs';
 
@@ -27,8 +28,8 @@ const initialState = (): PresetState => ({
   postToolPrefixText: '',
   prefixNonOfficialRemoveTools: true,
   protocolMode: 'chat-completions',
-  autoEnableModes: ['st-preset'],
-  autoEnableSince: { 'st-preset': 0 },
+  autoEnableModes: [...AUTO_PRESET_MODE_IDS],
+  autoEnableSince: Object.fromEntries(AUTO_PRESET_MODE_IDS.map(id => [id, 0])),
   toolCatalogs: {},
   modeToolPolicies: {},
   sessionToolPolicies: {},
@@ -101,10 +102,9 @@ function normalize(state: PresetState): PresetState {
     state.selectedPresetId = state.presets.find(preset => preset?.id === state.defaultPresetId)?.id ??
       state.presets[0]?.id ?? null;
   }
-  state.autoEnableModes = Array.isArray(state.autoEnableModes) ? state.autoEnableModes : ['st-preset'];
-  if (!state.autoEnableModes.includes('st-preset')) state.autoEnableModes.unshift('st-preset');
+  state.autoEnableModes = [...new Set([...AUTO_PRESET_MODE_IDS, ...(Array.isArray(state.autoEnableModes) ? state.autoEnableModes : [])])];
   state.autoEnableSince = recordOf<number>(state.autoEnableSince);
-  state.autoEnableSince['st-preset'] ??= 0;
+  for (const id of AUTO_PRESET_MODE_IDS) state.autoEnableSince[id] = 0;
   state.toolCatalogs = recordOf<ToolCatalogRow[]>(state.toolCatalogs);
   state.modeToolPolicies = recordOf<ToolPolicy>(state.modeToolPolicies);
   state.sessionToolPolicies = recordOf<ToolPolicy>(state.sessionToolPolicies);
