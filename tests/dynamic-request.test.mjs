@@ -235,6 +235,12 @@ test('external prefill receives filtered text, sends a literal prefix and never 
     assert.equal(inputs.length, 1);
     assert.equal(inputs[0].prefill.phase, 'preview');
     assert.equal(inputs[0].prefill.reuseKey, undefined);
+    // No explicit binding until the first request. Re-preparation below must keep the same reuseKey.
+    const base = f.ctx.sessions.get;
+    f.ctx.sessions.get = id => id === 'a' ? { ...base(id), header: {
+      agentPreset: 'standard', origin: 'subagent', parentSession: 'b',
+    } } : base(id);
+    await f.store.transaction(state => { delete state.bindings.a; });
     const signal = new AbortController().signal;
     const hooks = f.hooks;
     const agent = f.ctx.agents.get('a');
@@ -297,5 +303,33 @@ test('external prefill receives filtered text, sends a literal prefix and never 
     late('Too late');
     assert.equal(f.sent.length, sentBefore);
     external.dispose();
+  } finally { await f.close(); }
+});
+
+test('PTC preview matches Chat requests and SDK follows actual tool support', async () => {
+  const f = await setup(() => 'ordinary');
+  try {
+    const base = f.ctx.sessions.get;
+    f.ctx.sessions.get = id => ({ ...base(id), header: { agentPreset: 'st-preset-ptc' } });
+    f.tools[0].name = 'run_code';
+    f.histories.a.unshift({ id: 'host', role: 'system',
+      source: { kind: 'system-prompt', reset: true, sections: [{ name: 'tools:sdk', state: 'active', contentIndex: 0 }] },
+      content: [{ type: 'text', text: 'SDK_VISIBLE' }] });
+    const preset = { prompts: [{ identifier: 'start', role: 'system', content: 'preset text' }, { identifier: 'chatHistory', marker: true }] };
+    for (const mode of ['ordinary', 'strip', 'emulate']) {
+      if (mode === 'strip') preset.assistant_prefill = 'prefilled';
+      await f.store.transaction(state => {
+        state.presets[0].preset = preset;
+        state.deepseekBetaPrefix = true;
+        state.prefixToolCalls = mode === 'emulate';
+      });
+      const draft = await f.post({ action: 'preview', sessionId: 'a', preset, options: { values: {}, markers: {} } });
+      await f.send('a');
+      const actual = JSON.parse(f.sent.at(-1).raw);
+      assert.deepEqual(JSON.parse(draft.raw).messages, actual.messages);
+      assert.equal(!!actual.tools, mode === 'ordinary');
+      assert.equal(JSON.stringify(actual.messages).includes('SDK_VISIBLE'), mode !== 'strip');
+      assert.ok(actual.messages.some(m => m.content === 'preset text'));
+    }
   } finally { await f.close(); }
 });

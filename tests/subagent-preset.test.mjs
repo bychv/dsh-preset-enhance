@@ -46,6 +46,7 @@ test('PresetStore normalizes subagent preset fields and legacy state', async () 
       version: 1,
       presets: [presetRecord('A', 'Preset A', 'Opening A')],
       subagentPresetMode: 'preset',
+      bindings: { stale: { presetId: 'A', characterId: 42, enabled: true } },
       subagentPresetId: 'missing',
       subagentPresetSince: 12345,
       sidePresetMode: 'preset',
@@ -53,6 +54,7 @@ test('PresetStore normalizes subagent preset fields and legacy state', async () 
       sidePresetSince: 12345,
     }));
     const missingPreset = await new PresetStore(file).read();
+    assert.equal(missingPreset.bindings.stale.characterId, null);
     assert.equal(missingPreset.subagentPresetMode, 'inherit');
     assert.equal(missingPreset.subagentPresetId, null);
     assert.equal(missingPreset.subagentPresetSince, 0);
@@ -447,4 +449,29 @@ test('side preset setting applies independently to new /side sessions without af
   } finally {
     await h.cleanup();
   }
+});
+
+test('reselecting and editing preserve inherited order until the group is retired', async () => {
+  const record = presetRecord('A', 'Test', 'default group');
+  record.preset.prompts.push({ identifier: 'q', role: 'system', content: 'custom group' });
+  record.preset.prompt_order.push({ character_id: 100002, order: [
+    { identifier: 'q', enabled: true }, { identifier: 'chatHistory', enabled: true },
+  ] });
+  const h = await createSubagentHarness(state => {
+    state.presets = [record];
+    state.bindings.parent = { presetId: 'A', enabled: true, characterId: 100002, values: {}, markers: {} };
+  });
+  try {
+    h.registerSession('parent');
+    for (const id of ['child', 'second', 'third']) h.registerSession(id, { origin: 'subagent', parentSession: 'parent' });
+    const changed = await h.postApi({ action: 'picker-update-prompt', sessionId: 'child', presetId: 'A',
+      identifier: 'q', characterId: '100002', enabled: true });
+    assert.equal(changed.preview.characterId, '100002');
+    await h.postApi({ action: 'select-session-preset', sessionId: 'child', presetId: 'A' });
+    await h.postApi({ action: 'set-default', sessionId: 'second', id: 'A' });
+    for (const id of ['child', 'second']) assert.equal(await h.send(id), 'custom group');
+    record.preset.prompt_order.pop();
+    await h.postApi({ action: 'save', name: record.name, id: 'A', preset: record.preset });
+    for (const id of ['parent', 'child', 'third']) assert.equal(await h.send(id), 'default group');
+  } finally { await h.cleanup(); }
 });

@@ -26,6 +26,7 @@ export type BridgeProtocolMode = 'chat-completions' | 'messages';
 
 /** Activation bookkeeping for one session/text pair. */
 interface ActivationEntry {
+  ptcPrompt?: string;
   count: number;
   target?: 'reasoning' | 'content';
   fillMissingReasoning: boolean;
@@ -286,6 +287,17 @@ function requestSettings(registries: readonly SessionRegistry[], sessionId: stri
 
 type PendingRewrite = DeepSeekPrefixRewrite & { outgoing?: JsonObject };
 
+/** Remove only the SDK we prepended. Messages adapters may merge leading system rows. */
+function withoutPtc(body: JsonObject, entry: BridgeRegistryEntry): JsonObject {
+  const sdk = typeof entry === 'object' && entry.ptcPrompt;
+  const first = body.messages?.[0];
+  if (!sdk || first?.role !== 'system' || typeof first.content !== 'string') return body;
+  const text = first.content;
+  if (text === sdk) return { ...body, messages: body.messages.slice(1) };
+  if (!text.startsWith(sdk + '\n\n')) return body;
+  return { ...body, messages: [{ ...first, content: text.slice(sdk.length + 2) }, ...body.messages.slice(1)] };
+}
+
 function rewritePrefixFetch(
   input: FetchInput, init: RequestInitLike, registries: readonly SessionRegistry[],
   options: { reroute?: boolean; sessionId?: string }, detected: ProtocolObservation, body: JsonObject | null | undefined,
@@ -337,7 +349,7 @@ function rewritePrefixFetch(
   let compatibleBody = source;
   if (removeNativeTools) {
     const { tools: _tools, tool_choice: _toolChoice, parallel_tool_calls: _parallelToolCalls, ...rest } = source;
-    compatibleBody = rest;
+    compatibleBody = emulation ? rest : withoutPtc(rest, entry);
   }
 
   return {
@@ -451,7 +463,7 @@ function switchOfficialMessagesRequest(
     // The official destination always drops native tool fields, mirroring the
     // existing official chat/completions rewrite.
     const { tools: _tools, tool_choice: _toolChoice, parallel_tool_calls: _parallelToolCalls, ...rest } = emulation?.body ?? prefixed;
-    finalBody = rest;
+    finalBody = emulation ? rest : withoutPtc(rest, entry);
     if (emulation || extractOutput) {
       responseTransform = {
         contentPrefix: emulation?.contentPrefix ?? '',
@@ -681,6 +693,7 @@ export interface DeepSeekBridgeActivation {
 }
 
 export interface DeepSeekBetaActivationOptions {
+  ptcPrompt?: string;
   target?: 'reasoning' | 'content';
   fillMissingReasoning?: boolean;
   maxTokens?: number;
@@ -811,6 +824,7 @@ export function installDeepSeekBetaBridge(
         ...(activationOptions.stream === undefined ? {} : { stream: activationOptions.stream }),
         ...(activationOptions.target ? { target: activationOptions.target } : {}),
         fillMissingReasoning: activationOptions.fillMissingReasoning !== false,
+        ptcPrompt: activationOptions.ptcPrompt,
         toolCalls: activationOptions.toolCalls === true,
         removeNonOfficialTools: activationOptions.removeNonOfficialTools !== false,
         extractOutput: activationOptions.extractOutput === true,

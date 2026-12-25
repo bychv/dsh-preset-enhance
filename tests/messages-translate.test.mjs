@@ -799,3 +799,17 @@ test('the full switch works over a real HTTP chat/completions endpoint', async (
     await once(server, 'close');
   }
 });
+
+test('rerouted prefix without tools removes only the merged PTC introduction', () => {
+  const registry = new Map([['s', new Map([['Continue', {
+    count: 1, mode: 'chat-completions', ptcPrompt: 'SDK', toolCalls: false,
+  }]])]]);
+  const init = messagesInit({ body: JSON.stringify(anthropicRequest({
+    system: 'SDK\n\nKeep SDK in the preset',
+    messages: [{ role: 'user', content: 'hello' }, { role: 'assistant', content: 'Continue' }],
+  })) });
+  const result = rewriteDeepSeekPrefixFetch(MESSAGES_BASE_URL + '/v1/messages', init, [registry], { reroute: true });
+  const sent = JSON.parse(result.init.body);
+  assert.equal(sent.messages.at(-1).prefix, true);
+  assert.equal(sent.messages[0].content, 'Keep SDK in the preset');
+});

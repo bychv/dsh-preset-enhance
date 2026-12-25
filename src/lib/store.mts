@@ -69,8 +69,25 @@ function normalizeOriginPreset(
   return { mode: 'inherit', presetId: null, since: 0 };
 }
 
+/** A replaced preset can retire a group still pinned by existing sessions. */
+export function repairOrderGroups(state: PresetState, records = state.presets): void {
+  const groups = new Map<string, Set<string>>();
+  for (const record of records) {
+    if (!record?.preset) continue;
+    const order = record.preset.prompt_order;
+    if (order != null && !Array.isArray(order)) continue;
+    groups.set(record.id, new Set((order ?? []).map(group => String(group?.character_id))));
+  }
+  for (const binding of Object.values(state.bindings ?? {})) {
+    if (binding?.characterId != null && groups.get(binding.presetId)?.has(String(binding.characterId)) === false) {
+      binding.characterId = null;
+    }
+  }
+}
+
 function normalize(state: PresetState): PresetState {
   state.presets = Array.isArray(state.presets) ? state.presets : [];
+  repairOrderGroups(state);
   state.defaultPresetId ??= null;
   const presetIds = new Set(state.presets.map(preset => preset?.id));
   state.modeDefaultPresets = Object.fromEntries(Object.entries(recordOf<string>(state.modeDefaultPresets))

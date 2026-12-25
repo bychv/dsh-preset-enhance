@@ -11,7 +11,7 @@ import { homedir } from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
 export { Config } from './lib/plugin-config.mjs';
 import { createChatModelCatalog } from './lib/chat-models.mjs';
-import { PresetStore } from './lib/store.mjs';
+import { repairOrderGroups, PresetStore } from './lib/store.mjs';
 import { CompilationCache, macroChanges, replayMacros } from './lib/session-compilation.mjs';
 import { createTemplateRegistry } from './lib/template-registry.mjs';
 import { resolveTemplateBindings, selectTemplate, templateCatalogWithFingerprints, templateBindings } from './lib/template-bindings.mjs';
@@ -462,7 +462,7 @@ const chatConnection = () => {
         prefill: { ...prefillTurn(options), enabled: (initial.deepseekBetaPrefix || initial.forcePrefill) &&
             (connectionInfo?.protocol === 'chat-completions' || options.provider === DEEPSEEK_CHAT_PROVIDER_ID),
           revision: initial.revision, target: record.preset.dsh_prefill_target === 'content' ? 'content' : 'reasoning',
-          bindingKey: digest({ binding, preset: record.preset, editVersion: record.editVersion, postToolPrefixMode: initial.postToolPrefixMode, postToolPrefixText: initial.postToolPrefixText }),
+          bindingKey: digest({ binding: persistedBinding(binding), preset: record.preset, editVersion: record.editVersion, postToolPrefixMode: initial.postToolPrefixMode, postToolPrefixText: initial.postToolPrefixText }),
           watch: invalidate => store.observe(current => {
             if (dependencyKey(current) !== expectedDependency) invalidate();
           }),
@@ -483,8 +483,7 @@ const chatConnection = () => {
         if (!binding) {
           const automatic = autoBindingForSession(current, session);
           if (automatic) {
-            const { inherited: _inherited, ...pinned } = automatic;
-            binding = pinned;
+            binding = persistedBinding(automatic);
             assign(current.bindings, sessionId, binding);
             changed = true;
           }
@@ -565,8 +564,7 @@ const chatConnection = () => {
     const filteredTools = filterTools(options.tools, policy);
     const toolsChanged = (options.tools?.length ?? 0) !== filteredTools.length;
     const baseMessages = compiled?.messages ?? history;
-    const compiledMessages = modeId === PRESET_PTC_MODE_ID
-      ? withPtcPrompt(incoming, baseMessages, filteredTools) : baseMessages;
+    const { messages: compiledMessages, ptcPrompt } = attachPtc(modeId, incoming, baseMessages, filteredTools);
     // Preset context files are materialized per request. The compiled result carries their
     // identity only, so a cached per-session compilation never duplicates the bytes.
     // Check modality before admission so a text-only model never uploads or normalizes images it
@@ -619,7 +617,7 @@ const chatConnection = () => {
     const releaseBeta = compiled !== null ? deepSeekBeta.activate(sessionId, prefixKey, {
       mode: connectionProtocolFor(requestState, connectionInfo),
       ...requestSettings,
-      target: prefixTarget,
+      target: prefixTarget, ptcPrompt,
       fillMissingReasoning: chatFillMissingReasoning(),
       toolCalls: requestState.prefixToolCalls === true,
       removeNonOfficialTools: requestState.prefixNonOfficialRemoveTools !== false,
@@ -925,9 +923,9 @@ const chatConnection = () => {
           const scopedTools = agent?.ctx?.tools;
           const agentTools = scopedTools?.schemas || scopedTools?.getAll ? readToolSchemas(scopedTools, agent) : undefined;
           const tools = filterTools(agentTools ?? [], effectiveToolPolicy(toolPolicySnapshot(current), sessionId, mode, agentTools));
-          const previewMessagesWithTools = mode === PRESET_PTC_MODE_ID ? withPtcPrompt(incoming, compiled.messages, tools) : compiled.messages;
-          const adapted = adaptPresetForMessages(previewMessagesWithTools);
-          const result = { ...compiled, messages: adapted.messages,
+          const adapted = adaptPresetForMessages(compiled.messages);
+          const { messages, ptcPrompt } = attachPtc(mode, incoming, adapted.messages, tools);
+          const result = { ...compiled, messages,
             ...(protocol === 'messages' ? { assistantPrefix: { active: false }, warnings: [...compiled.warnings, ...adapted.notes] } : {}) };
           let callConfig: Record<string, unknown> = { provider, model: selection.model ?? '', reasoningEffort: selection.reasoningEffort ?? undefined };
           if (ctx.llm.resolveCallConfig && provider === DEEPSEEK_CHAT_PROVIDER_ID) {
@@ -944,7 +942,7 @@ const chatConnection = () => {
               const prefillActive = result.assistantPrefix.active === true || current.forcePrefill === true;
               const content = (current.deepseekBetaPrefix === true || current.forcePrefill === true) && prefillActive
                 ? messageText(result.messages.at(-1)) : '';
-              const registry = new Map([[sessionId, new Map([[content, { count: 1, ...requestSettings, mode: 'chat-completions' as const, target: body.preset.dsh_prefill_target === 'content' ? 'content' as const : 'reasoning' as const, fillMissingReasoning: config.fillMissingReasoning, toolCalls: current.prefixToolCalls === true,
+              const registry = new Map([[sessionId, new Map([[content, { count: 1, ...requestSettings, ptcPrompt, mode: 'chat-completions' as const, target: body.preset.dsh_prefill_target === 'content' ? 'content' as const : 'reasoning' as const, fillMissingReasoning: config.fillMissingReasoning, toolCalls: current.prefixToolCalls === true,
                 removeNonOfficialTools: current.prefixNonOfficialRemoveTools !== false, extractOutput: current.prefixOutputExtraction === true }]])]]);
               const rewritten = rewriteDeepSeekPrefixFetch(config.baseURL + '/chat/completions', {
                 method: 'POST', headers: { 'x-deepseek-harness-session-id': sessionId }, body: JSON.stringify(wire),
@@ -1226,10 +1224,10 @@ const chatConnection = () => {
             if (sessionId) {
               const session = ctx.sessions.get(sessionId);
               if (!session) throw new Error('缺少有效的会话 ID');
-              const previous = ownGet(state.bindings, sessionId);
+              const previous = resolveSessionBinding(state, session, sessionId);
               validateBinding(state, { sessionId, binding: {
                 ...previous,
-                enabled: previous?.enabled ?? Boolean(autoBindingForSession(state, session)?.enabled),
+                enabled: previous?.enabled ?? false,
                 presetId: record.id,
                 characterId: previous?.presetId === record.id ? previous.characterId : null,
               } });
@@ -1264,7 +1262,10 @@ const chatConnection = () => {
             const prefillApplied = !!imported?.sharePackage?.prefill;
             if (prefillApplied) applyPackagePrefill(state, record);
             const extractionTemplateAdded = imported ? ensurePackageExtractionTemplate(record.preset, state.prefixOutputExtraction === true, !prefillApplied) : false;
-            if (old) state.presets[state.presets.indexOf(old)] = record;
+            if (old) {
+              state.presets[state.presets.indexOf(old)] = record;
+              repairOrderGroups(state, [record]);
+            }
             else state.presets.push(record);
             // Deleted prompt bodies must not leave editor guards attached to stale identifiers.
             const promptIds = new Set(record.preset.prompts.map((prompt: { identifier: string }) => prompt.identifier));
@@ -1426,7 +1427,7 @@ const chatConnection = () => {
             const sessionId = typeof body.sessionId === 'string' ? body.sessionId : '';
             const session = sessionId && ctx.sessions.get(sessionId);
             if (!session) throw new Error('当前会话尚未就绪，请重试');
-            const binding = ownGet(state.bindings, sessionId);
+            const binding = resolveSessionBinding(state, session, sessionId);
             if (body.presetId === null) {
               delete state.bindings[sessionId];
               if (binding?.presetId !== defaultRecordForSession(state, session)?.id) delete state.sessions[sessionId];
@@ -1500,7 +1501,7 @@ const chatConnection = () => {
             state.presets[oldIndex] = record;
             state.revision++;
             const sessionId = typeof body.sessionId === 'string' ? body.sessionId : '';
-            const binding = sessionId ? ownGet(state.bindings, sessionId) : undefined;
+            const binding = sessionId ? resolveSessionBinding(state, ctx.sessions.get(sessionId), sessionId) : undefined;
             return {
               revision: state.revision,
               editVersion: record.editVersion,
@@ -1876,6 +1877,11 @@ async function resolveChatApiKey(ctx: PluginContext, ref: string): Promise<strin
   return key;
 }
 
+// Inheritance is a UI hint. Pinning the same selection must not change its retry identity.
+function persistedBinding({ inherited: _inherited, ...binding }: PresetBinding): PresetBinding {
+  return binding;
+}
+
 function bindingFromRecord(record?: PresetRecord): PresetBinding {
   return {
     enabled: record !== undefined,
@@ -2069,6 +2075,11 @@ function shouldAutoEnable(state: PresetState, session: SessionLike | undefined):
   if (!state.autoEnableModes.includes(modeId)) return false;
   const since = Number(state.autoEnableSince[modeId] ?? 0);
   return sessionCreatedAt(session) >= since;
+}
+// Keep the SDK separate from preset content, including in the draft wire preview.
+function attachPtc(mode: string, incoming: HostMessage[], base: HostMessage[], tools: Parameters<typeof withPtcPrompt>[2]) {
+  const messages = mode === PRESET_PTC_MODE_ID ? withPtcPrompt(incoming, base, tools) : base;
+  return { messages, ptcPrompt: messages !== base ? messageText(messages[0]) : undefined };
 }
 function presetModeHistory(messages: HostMessage[]): HostMessage[] {
   // Newer DSH sessions persist prompt/runtime messages with dedicated source kinds.
