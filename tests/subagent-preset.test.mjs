@@ -198,6 +198,61 @@ async function createSubagentHarness(seed) {
   };
 }
 
+test('subagents inherit the parent’s effective preset and enablement, then pin them independently', async () => {
+  const h = await createSubagentHarness(state => {
+    state.presets = [presetRecord('A', 'Preset A', 'Opening A'), presetRecord('B', 'Preset B', 'Opening B')];
+    state.selectedPresetId = 'A';
+    state.bindings.parent = {
+      presetId: 'B', enabled: true, characterId: 100001, values: { user: 'Parent' }, markers: { extra: 'Parent only' },
+    };
+  });
+  try {
+    const subagent = (id, parentSession, agentPreset = 'standard') =>
+      h.registerSession(id, { agentPreset, origin: 'subagent', parentSession });
+    h.registerSession('parent');
+    subagent('child', 'parent');
+    subagent('grandchild', 'child');
+
+    const picker = await h.getApi('?picker&sessionId=child');
+    assert.equal(picker.presetId, 'B');
+    assert.equal(picker.enabled, true);
+    assert.equal(picker.explicit, false);
+    assert.equal(picker.preview.characterId, '100001');
+    assert.equal((await h.getApi('?sessionId=child')).binding.presetId, 'B');
+    assert.equal((await h.getDisplay('child')).presetId, 'B');
+    assert.equal(await h.send('grandchild'), 'Opening B');
+    assert.equal(await h.send('child'), 'Opening B');
+    let { bindings } = await h.store.read();
+    assert.deepEqual(bindings.child, { presetId: 'B', enabled: true, characterId: 100001, values: {}, markers: {} });
+
+    const command = h.commands.get('preset');
+    await command.handler({ rawInput: 'off', agent: h.agents.get('parent') });
+    assert.equal(await h.send('child'), 'Opening B');
+    h.sessions.delete('parent'); // A stored parent binding also works when the parent is no longer mounted.
+    subagent('disabled-child', 'parent', 'st-preset');
+    const disabled = await h.getApi('?picker&sessionId=disabled-child');
+    assert.equal(disabled.presetId, 'B');
+    assert.equal(disabled.enabled, false);
+    assert.equal(await h.send('disabled-child', 'ordinary'), 'ordinary');
+    ({ bindings } = await h.store.read());
+    assert.equal(bindings['disabled-child'].enabled, false);
+    assert.equal(bindings['disabled-child'].presetId, 'B');
+    const status = await command.handler({ rawInput: 'status', agent: h.agents.get('disabled-child') });
+    assert.match(status.text, /已关闭.*Preset B/);
+
+    h.registerSession('unbound-parent', { agentPreset: 'standard' });
+    subagent('unbound-child', 'unbound-parent', 'st-preset');
+    assert.equal(await h.send('unbound-child', 'no parent injection'), 'no parent injection');
+    subagent('missing-parent', 'unavailable', 'st-preset');
+    assert.equal(await h.send('missing-parent'), 'Opening A');
+    subagent('cycle-a', 'cycle-b', 'st-preset');
+    subagent('cycle-b', 'cycle-a', 'st-preset');
+    assert.equal(await h.send('cycle-a'), 'Opening A');
+  } finally {
+    await h.cleanup();
+  }
+});
+
 test('subagent preset setting applies only to subsequently launched subagents and preserves existing ones', async () => {
   const h = await createSubagentHarness(state => {
     state.presets = [

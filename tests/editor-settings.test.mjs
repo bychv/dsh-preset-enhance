@@ -317,11 +317,11 @@ test('subagent and /side preset controls render options, mark dirty, and persist
   assert.equal(ui.get('side-preset').value, 'preset:A');
   assert.deepEqual(
     ui.get('subagent-preset').children.map(option => [option.textContent, option.value]),
-    [['跟随父/模式默认', 'inherit'], ['不启用预设注入', 'disabled'], ['Preset A', 'preset:A'], ['Preset B', 'preset:B']],
+    [['继承父会话预设与开关', 'inherit'], ['不启用预设注入', 'disabled'], ['Preset A', 'preset:A'], ['Preset B', 'preset:B']],
   );
   assert.deepEqual(
     ui.get('side-preset').children.map(option => [option.textContent, option.value]),
-    [['跟随父/模式默认', 'inherit'], ['不启用预设注入', 'disabled'], ['Preset A', 'preset:A'], ['Preset B', 'preset:B']],
+    [['跟随模式默认', 'inherit'], ['不启用预设注入', 'disabled'], ['Preset A', 'preset:A'], ['Preset B', 'preset:B']],
   );
 
   // Change subagent selection to disabled and trigger explicit save.

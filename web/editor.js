@@ -45,6 +45,7 @@ const originPresetConfigs = {
     modeKey: 'subagentPresetMode',
     idKey: 'subagentPresetId',
     sinceKey: 'subagentPresetSince',
+    inheritLabel: '继承父会话预设与开关',
     dirtyLabel: 'Subagent 预设尚未保存',
     savedLabel: 'Subagent 预设已保存，仅影响之后新拉起的 Subagent',
   },
@@ -55,6 +56,7 @@ const originPresetConfigs = {
     modeKey: 'sidePresetMode',
     idKey: 'sidePresetId',
     sinceKey: 'sidePresetSince',
+    inheritLabel: '跟随模式默认',
     dirtyLabel: '/side 预设尚未保存',
     savedLabel: '/side 预设已保存，仅影响之后新创建的 /side 对话',
   },
@@ -571,7 +573,7 @@ function renderOriginPreset(kind) {
   if (!select) return;
   const presetOptions = (state.presets ?? []).map(record => new Option(record.name, `preset:${record.id}`));
   select.replaceChildren(
-    new Option('跟随父/模式默认', 'inherit'),
+    new Option(cfg.inheritLabel, 'inherit'),
     new Option('不启用预设注入', 'disabled'),
     ...presetOptions,
   );

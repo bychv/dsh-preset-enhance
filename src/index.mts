@@ -196,6 +196,8 @@ function degradedPayload(reason: string): Record<string, unknown> {
 }
 
 export async function apply(ctx: PluginContext, config: PluginConfig = {}) {
+  const sessionPresets = createSessionPresetBindings(ctx.sessions);
+  const { autoBindingForSession, defaultRecordForSession, resolveSessionBinding } = sessionPresets;
   const home = process.env.DSH_HOME?.trim() || join(homedir(), '.dsh');
   const store = new PresetStore(resolve(config.dataFile ?? join(home, 'preset-enhance', 'state.json')));
   const presetRoot = resolve(config.agentPresetRoot ?? join(home, '.agent-presets'));
@@ -374,7 +376,7 @@ const chatConnection = () => {
   const commands = ctx.commands;
   if (commands?.register && !startupError) {
     const register = commands.register.bind(commands);
-    ctx.effect(() => register(presetCommand(store)), 'preset-enhance: /preset');
+    ctx.effect(() => register(presetCommand(store, sessionPresets)), 'preset-enhance: /preset');
   }
 
   async function* injectStream(options: StreamOptions, next: () => AsyncIterable<unknown>, onDispatch: () => void) {
@@ -405,10 +407,7 @@ const chatConnection = () => {
     const observed = catalogFromTools(options.tools);
     const initial = await store.snapshot();
     refreshPolicies(initial);
-    const explicit = ownGet(initial.bindings, sessionId);
     const effectiveBinding = (state: PresetState) => resolveSessionBinding(state, session, sessionId);
-    const wantsPreset = Boolean(effectiveBinding(initial)?.enabled);
-    const needsDisablePin = !explicit && sessionOriginPresetOverride(initial, session).kind === 'disabled';
     const catalogChanged = observed.length > 0 && !sameCatalog(initial.toolCatalogs[modeId] ?? [],
       editableToolCatalog([initial.toolCatalogs, { [modeId]: observed }])[modeId]);
     let compiled: CompiledPreset | null = null;
@@ -423,6 +422,7 @@ const chatConnection = () => {
         prefixToolCalls: state.prefixToolCalls, prefixNonOfficialRemoveTools: state.prefixNonOfficialRemoveTools, prefixOutputExtraction: state.prefixOutputExtraction, forcePrefill: state.forcePrefill });
     };
     const initialBinding = effectiveBinding(initial);
+    const needsPin = initialBinding !== undefined && !ownGet(initial.bindings, sessionId);
     const initialRecord = initial.presets.find(p => p.id === initialBinding?.presetId);
     const refs = initialRecord && templateBindings(initialRecord.preset, templateCatalog);
     const dynamic = initialBinding?.enabled && initialRecord && Object.values(refs ?? {}).some(ref => ref?.mode === 'linked-dynamic');
@@ -456,7 +456,7 @@ const chatConnection = () => {
     const preparedTemplates = dynamic ? await lifecycle.track(prepare(initialRecord!, initialBinding!)) : undefined;
     const dynamicBodies = preparedTemplates?.bodies;
 
-    if (wantsPreset || catalogChanged || needsDisablePin) {
+    if (initialBinding?.enabled || catalogChanged || needsPin) {
       const prepared = await lifecycle.track(store.transaction((current: PresetState) => {
         preparedTemplates?.assertAvailable();
         if (expectedDependency !== undefined && (dependencyKey(current) !== expectedDependency ||
@@ -465,22 +465,12 @@ const chatConnection = () => {
         if (observed.length > 0 && syncToolCatalog(current, modeId, observed)) changed = true;
         let binding = ownGet(current.bindings, sessionId);
         if (!binding) {
-          const originOverride = sessionOriginPresetOverride(current, session);
-          if (originOverride.kind === 'disabled') {
-            binding = { enabled: false, presetId: '', characterId: null, values: {}, markers: {} };
+          const automatic = autoBindingForSession(current, session);
+          if (automatic) {
+            const { inherited: _inherited, ...pinned } = automatic;
+            binding = pinned;
             assign(current.bindings, sessionId, binding);
             changed = true;
-          } else if (originOverride.kind === 'preset') {
-            binding = { enabled: true, presetId: originOverride.record.id, characterId: null, values: {}, markers: {} };
-            assign(current.bindings, sessionId, binding);
-            changed = true;
-          } else if (shouldAutoEnable(current, session)) {
-            const record = defaultRecord(current, sessionModeId(session));
-            if (record) {
-              binding = { enabled: true, presetId: record.id, characterId: null, values: {}, markers: {} };
-              assign(current.bindings, sessionId, binding);
-              changed = true;
-            }
           }
         }
         if (changed) current.revision++;
@@ -649,13 +639,8 @@ const chatConnection = () => {
 
   const displayAvailability = installDisplayConfig(ctx, store, () => !startupError && !lifecycle.closing,
     (state, sessionId) => {
-      const explicit = ownGet(state.bindings, sessionId);
-      if (explicit) return explicit;
       const session = ctx.sessions.get(sessionId);
-      const originOverride = sessionOriginPresetOverride(state, session);
-      if (originOverride.kind === 'disabled') return undefined;
-      if (originOverride.kind === 'preset') return bindingFromRecord(originOverride.record);
-      return defaultBinding(state, sessionModeId(session));
+      return resolveSessionBinding(state, session, sessionId) ?? defaultBinding(state, sessionModeId(session));
     });
 
   const assets = new Map<string, [string, string]>([
@@ -778,24 +763,18 @@ const chatConnection = () => {
           const session = sessionId ? ctx.sessions.get(sessionId) : undefined;
           const inputMode = url.searchParams.get('modeId') ?? '';
           const liveMode = sessionModeId(session) || inputMode || ctx.agentPresets?.defaultId || '';
+          const fallback = !lastBinding ? autoBindingForSession(state, session, liveMode) : undefined;
           if (url.searchParams.has('picker')) {
             const mode = inputMode || liveMode;
-            const binding = lastBinding;
-            const originOverride = !binding ? sessionOriginPresetOverride(state, session) : { kind: 'none' as const };
-            const defaultPreset = originOverride.kind === 'preset' ? originOverride.record
-              : originOverride.kind === 'disabled' ? undefined : defaultRecord(state, mode);
-            const presetId = binding?.presetId || defaultPreset?.id || null;
+            const binding = lastBinding ?? autoBindingForSession(state, session, mode);
+            const presetId = (binding?.presetId ?? defaultRecord(state, mode)?.id) || null;
             const picked = state.presets.find(record => record.id === (url.searchParams.get('presetId') ?? presetId));
-            const automatic = originOverride.kind === 'preset' ? true
-              : originOverride.kind === 'disabled' ? false
-                : session && mode === sessionModeId(session)
-                  ? shouldAutoEnable(state, session) : state.autoEnableModes.includes(mode);
             const modes = await agentModeRows(ctx);
             return respond(res, 200, {
               revision: state.revision, sessionReady: !!session, mode: modes.find(row => row.id === mode)?.name ?? mode,
               presets: state.presets.map(({ id, name }) => ({ id, name })),
               presetId,
-              explicit: !!binding, enabled: binding?.enabled ?? Boolean(defaultPreset && automatic),
+              explicit: !!lastBinding, enabled: binding?.enabled ?? Boolean(presetId && !session && state.autoEnableModes.includes(mode)),
               preview: picked ? presetPickerPreview(picked, binding?.presetId === picked.id ? binding : undefined,
                 templateBindings(picked.preset, templateRegistry.service.list())) : null,
             });
@@ -826,7 +805,6 @@ const chatConnection = () => {
           };
           if (url.searchParams.get('connectionOnly') === '1') return respond(res, 200, connectionState);
           const connectionInfo = sessionConnection(ctx, sessionId);
-          const fallback = !ownGet(state.bindings, sessionId) ? autoBindingForSession(state, session, liveMode) : undefined;
           const modes = await agentModeRows(ctx);
           const discovered = await discoverModeToolCatalogs(ctx, modes);
           const catalogs = requestToolCatalogs(ctx, state, discovered.catalogs, sessionId);
@@ -868,7 +846,7 @@ const chatConnection = () => {
             // Editors use this to warn before an image reaches a text-only model.
             imageSupport: await imageSupportOf(ctx, sessionId),
             protocolSwitched: Boolean(sessionId && protocolObserver.last(sessionId)?.switchedFrom),
-            protocolMismatch: presetProtocolMismatch(state, sessionId, session, protocolObserver, connectionInfo),
+            protocolMismatch: presetProtocolMismatch(state, sessionId, (lastBinding ?? fallback)?.enabled === true, protocolObserver, connectionInfo),
           });
         }
         if (req.method !== 'POST') return respond(res, 405, { error: 'Method not allowed' });
@@ -1564,7 +1542,7 @@ function validateBinding(state: PresetState, body: Record<string, any>) {
   });
 }
 
-function presetCommand(store: PresetStore) {
+function presetCommand(store: PresetStore, { resolveSessionBinding, defaultRecordForSession }: ReturnType<typeof createSessionPresetBindings>) {
   return {
     name: 'preset',
     description: '切换当前会话的预设注入（/preset [on|off|status]）',
@@ -1577,16 +1555,16 @@ function presetCommand(store: PresetStore) {
       const session = invocation.agent.session;
       const sessionKey = session.id ?? '';
       const before = (await store.read()) as PresetState;
-      const explicit = ownGet(before.bindings, sessionKey);
+      const binding = resolveSessionBinding(before, session, sessionKey);
       const mode = sessionModeId(session);
-      const enabled = explicit?.enabled ?? Boolean(autoBindingForSession(before, session)?.enabled);
+      const enabled = binding?.enabled ?? false;
       if (input === 'status') {
-        const record = explicit?.presetId ? before.presets.find(p => p.id === explicit.presetId) : defaultRecordForSession(before, session);
+        const record = binding ? before.presets.find(p => p.id === binding.presetId) : defaultRecordForSession(before, session);
         return { kind: 'success', text: `预设注入：${enabled ? '已开启' : '已关闭'}${record ? `（${record.name}）` : ''}` };
       }
       const target = input === 'on' ? true : input === 'off' ? false : !enabled;
       return await store.transaction((state: PresetState) => {
-        const current = ownGet(state.bindings, sessionKey);
+        const current = resolveSessionBinding(state, session, sessionKey);
         const record = current?.presetId ? state.presets.find(p => p.id === current.presetId)
           : (defaultRecordForSession(state, session) ?? defaultRecord(state, mode));
         if (target && !record) return { kind: 'error', text: '尚未保存模式默认预设，请先在预设工作台中设置。' };
@@ -1616,13 +1594,11 @@ function presetCommand(store: PresetStore) {
 function presetProtocolMismatch(
   state: PresetState,
   sessionId: string,
-  session: SessionLike | undefined,
+  enabled: boolean,
   observer: ReturnType<typeof createProtocolObserver>,
   connection: ConnectionProtocolInfo | null,
 ): string | null {
   if (connectionProtocolFor(state, connection) === 'messages') return null;
-  const binding = ownGet(state.bindings, sessionId);
-  const enabled = binding?.enabled ?? Boolean(session && autoBindingForSession(state, session)?.enabled);
   if (!enabled) return null;
   const observed = observer.last(sessionId);
   if (!observed) return null;
@@ -1879,10 +1855,10 @@ async function resolveChatApiKey(ctx: PluginContext, ref: string): Promise<strin
   return key;
 }
 
-function bindingFromRecord(record: PresetRecord): PresetBinding {
+function bindingFromRecord(record?: PresetRecord): PresetBinding {
   return {
-    enabled: true,
-    presetId: record.id,
+    enabled: record !== undefined,
+    presetId: record?.id ?? '',
     characterId: null,
     values: {},
     markers: {},
@@ -1959,21 +1935,48 @@ function sessionOriginPresetOverride(state: PresetState, session: SessionLike | 
   }
   return { kind: 'none' };
 }
-function defaultRecordForSession(state: PresetState, session: SessionLike | undefined, modeId?: string): PresetRecord | undefined {
-  const originOverride = sessionOriginPresetOverride(state, session);
-  if (originOverride.kind === 'preset') return originOverride.record;
-  if (originOverride.kind === 'disabled') return undefined;
-  return defaultRecord(state, modeId ?? sessionModeId(session));
-}
-function autoBindingForSession(state: PresetState, session: SessionLike | undefined, modeIdOverride?: string): PresetBinding | undefined {
-  const originOverride = sessionOriginPresetOverride(state, session);
-  if (originOverride.kind === 'disabled') return undefined;
-  if (originOverride.kind === 'preset') return bindingFromRecord(originOverride.record);
-  return shouldAutoEnable(state, session) ? defaultBinding(state, modeIdOverride ?? sessionModeId(session)) : undefined;
-}
-function resolveSessionBinding(state: PresetState, session: SessionLike | undefined, sessionId?: string): PresetBinding | undefined {
-  const id = sessionId ?? session?.id ?? '';
-  return (id ? ownGet(state.bindings, id) : undefined) ?? autoBindingForSession(state, session);
+function createSessionPresetBindings(sessions: PluginContext['sessions']) {
+  function modeBinding(state: PresetState, session: SessionLike, modeId = sessionModeId(session)): PresetBinding | undefined {
+    const enabled = modeId === sessionModeId(session) ? shouldAutoEnable(state, session) : state.autoEnableModes.includes(modeId);
+    return enabled ? defaultBinding(state, modeId) : undefined;
+  }
+
+  function fromParent(binding?: PresetBinding): PresetBinding {
+    // Each subagent has its own variable state and marker overrides.
+    return { ...bindingFromRecord(), enabled: binding?.enabled === true,
+      presetId: binding?.presetId ?? '', characterId: binding?.characterId ?? null };
+  }
+
+  function autoBindingForSession(state: PresetState, session: SessionLike | undefined, modeId?: string): PresetBinding | undefined {
+    if (!session) return undefined;
+    const seen = new Set([session.id]);
+    let current = session;
+    while (true) {
+      const override = sessionOriginPresetOverride(state, current);
+      if (override.kind === 'disabled') return bindingFromRecord();
+      if (override.kind === 'preset') return bindingFromRecord(override.record);
+      const parentId = current.header?.origin === 'subagent' ? current.header.parentSession : undefined;
+      if (!parentId) break;
+      if (seen.has(parentId)) return modeBinding(state, session, modeId);
+      const pinned = ownGet(state.bindings, parentId);
+      if (pinned) return fromParent(pinned);
+      const parent = sessions.get(parentId);
+      if (!parent) break;
+      seen.add(parentId);
+      current = parent;
+    }
+    return current === session ? modeBinding(state, session, modeId) : fromParent(modeBinding(state, current));
+  }
+
+  function defaultRecordForSession(state: PresetState, session: SessionLike | undefined, modeId?: string): PresetRecord | undefined {
+    const automatic = autoBindingForSession(state, session, modeId);
+    return automatic ? state.presets.find(p => p.id === automatic.presetId) : defaultRecord(state, modeId ?? sessionModeId(session));
+  }
+
+  function resolveSessionBinding(state: PresetState, session: SessionLike | undefined, sessionId = session?.id): PresetBinding | undefined {
+    return ownGet(state.bindings, sessionId) ?? autoBindingForSession(state, session);
+  }
+  return { autoBindingForSession, defaultRecordForSession, resolveSessionBinding };
 }
 function resolveOrderGroup(preset: import('./lib/types.mjs').SillyTavernPreset, characterId?: string | number | null) {
   const groups = preset.prompt_order ?? [];
