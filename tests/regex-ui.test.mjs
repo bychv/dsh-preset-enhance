@@ -593,23 +593,174 @@ test('display regex-test uses display applicability without executing prompt-onl
 });
 
 test('DSH section controls write the shared preset draft, keep inherited sections and reveal missing sources', async () => {
-  const info={available:true,modeId:'standard',template:'{{dsh::section::identity}}',text:'Default model',values:{'dsh::section::identity':'Default model','dsh::var::model':'model'},variables:['model'],sections:[{name:'identity',template:'Default {{dsh::var::model}}',text:'Default model',macro:'{{dsh::section::identity}}'}],contexts:[{name:'cwd',text:'/fictional'}]};
+  const info={available:true,modeId:'standard',template:'{{dsh::section::identity}}',text:'Default model',values:{'dsh::section::identity':'Default model','dsh::var::model':'model'},variables:['model'],sections:[{name:'identity',order:-1000,template:'Default {{dsh::var::model}}',text:'Default model',macro:'{{dsh::section::identity}}'}],contexts:[{name:'cwd',text:'/fictional'}]};
   const ui=editor(basePreset());ui.openDsh(info);
   assert.equal(ui.get('content-field').hidden,true);
   const root=ui.get('dsh-template-sections');
   const preview=root.children.find(n=>n.tagName==='details'&&n.children[0].textContent==='完整组装预览');
   preview.open=true;preview.ontoggle({target:preview});
-  const panel=root.children.find(n=>n.tagName==='details'&&n.children[0].textContent==='identity');
+  const layer=root.children.find(n=>n.tagName==='details'&&n.dataset.dshLayer==='identity');
+  assert.ok(layer,'identity section should be grouped under the identity layer');
+  const panel=layer.children[1].children.find(n=>n.tagName==='details'&&n.dataset.dshSection==='identity');
+  assert.ok(panel);
   const select=panel.children[1].children[0],input=panel.children[2];
   select.value='custom';select.onchange();input.value='Edited {{dsh::var::model}}';input.oninput();
   assert.equal(ui.preset().dsh_system_prompt_sections.standard.identity.template,input.value);
   assert.match(textOf(root),/Edited model/);
+  assert.match(textOf(panel.children[0]),/自定义/);
   select.value='disabled';select.onchange();assert.equal(ui.preset().dsh_system_prompt_sections.standard.identity.mode,'disabled');
+  assert.match(textOf(panel.children[0]),/已禁用/);
   select.value='default';select.onchange();assert.equal(ui.preset().dsh_system_prompt_sections.standard,undefined);
   input.value='Saved';select.value='custom';select.onchange();await ui.savePreset();
   assert.equal(ui.requests.find(r=>r.action==='save').preset.dsh_system_prompt_sections.standard.identity.template,'Saved');
-  ui.openDsh({...info,sections:[]});assert.match(textOf(root),/来源不可用/);
+  ui.openDsh({...info,sections:[]});
+  const dormantLayer=root.children.find(n=>n.tagName==='details'&&n.dataset.dshLayer==='dormant');
+  assert.ok(dormantLayer,'missing sources should appear in the dormant layer');
+  assert.match(textOf(root),/来源不可用/);
   assert.equal(ui.preset().dsh_system_prompt_sections.standard.identity.template,'Saved');
+});
+
+test('DSH sections group by canonical order bands, skip empty layers and fall back by name/prefix', () => {
+  const sections=[
+    {name:'harness:identity',order:-1000,template:'id',text:'id',macro:'{{dsh::section::harness:identity}}'},
+    {name:'deployment:persona-prefix',order:0,complete:true,template:'pre',text:'pre',macro:'{{dsh::section::deployment:persona-prefix}}'},
+    {name:'plan:policy',order:500,template:'plan',text:'plan',macro:'{{dsh::section::plan:policy}}'},
+    {name:'tool:bash',order:1000,template:'bash',text:'bash',macro:'{{dsh::section::tool:bash}}'},
+    {name:'tools:sdk',order:5000,template:'sdk',text:'sdk',macro:'{{dsh::section::tools:sdk}}'},
+    {name:'app:web-surface',order:10100,template:'web',text:'web',macro:'{{dsh::section::app:web-surface}}'},
+    {name:'deployment:persona-suffix',order:10200,template:'suf',text:'suf',macro:'{{dsh::section::deployment:persona-suffix}}'},
+    {name:'custom:unknown',template:'unk',text:'unk',macro:'{{dsh::section::custom:unknown}}'},
+    {name:'behavior:custom',template:'beh',text:'beh',macro:'{{dsh::section::behavior:custom}}'},
+    {name:'tool:custom',template:'tc',text:'tc',macro:'{{dsh::section::tool:custom}}'},
+    {name:'mcp:demo',template:'mcp',text:'mcp',macro:'{{dsh::section::mcp:demo}}'},
+    {name:'ui:card',template:'ui',text:'ui',macro:'{{dsh::section::ui:card}}'},
+  ];
+  const info={available:true,modeId:'standard',template:'',text:'',values:{},variables:[],sections,contexts:[]};
+  const ui=editor(basePreset());ui.openDsh(info);
+  const root=ui.get('dsh-template-sections');
+  const layerIds=root.children.filter(n=>n.tagName==='details'&&n.dataset.dshLayer).map(n=>n.dataset.dshLayer);
+  assert.deepEqual(layerIds,['identity','behavior','tools','integrations','surface','suffix','other']);
+  const identityLayer=root.children.find(n=>n.dataset?.dshLayer==='identity');
+  const prefixPanel=identityLayer.children[1].children.find(n=>n.dataset?.dshSection==='deployment:persona-prefix');
+  assert.match(textOf(prefixPanel.children[0]),/完整覆盖/);
+  assert.match(textOf(prefixPanel.children[0]),/order 0/);
+  const behaviorLayer=root.children.find(n=>n.dataset?.dshLayer==='behavior');
+  assert.deepEqual(behaviorLayer.children[1].children.filter(n=>n.dataset?.dshSection).map(n=>n.dataset.dshSection),['plan:policy','behavior:custom']);
+  const toolsLayer=root.children.find(n=>n.dataset?.dshLayer==='tools');
+  assert.deepEqual(toolsLayer.children[1].children.filter(n=>n.dataset?.dshSection).map(n=>n.dataset.dshSection),['tool:bash','tool:custom']);
+  const integrationsLayer=root.children.find(n=>n.dataset?.dshLayer==='integrations');
+  assert.deepEqual(integrationsLayer.children[1].children.filter(n=>n.dataset?.dshSection).map(n=>n.dataset.dshSection),['tools:sdk','mcp:demo']);
+  const surfaceLayer=root.children.find(n=>n.dataset?.dshLayer==='surface');
+  assert.deepEqual(surfaceLayer.children[1].children.filter(n=>n.dataset?.dshSection).map(n=>n.dataset.dshSection),['app:web-surface','ui:card']);
+
+  // Empty active layers are omitted.
+  ui.openDsh({...info,sections:[sections[0],sections[6]]});
+  const sparseIds=root.children.filter(n=>n.tagName==='details'&&n.dataset.dshLayer).map(n=>n.dataset.dshLayer);
+  assert.deepEqual(sparseIds,['identity','suffix']);
+});
+
+test('DSH layer bulk disable, layer reset and dormant cleanup stay scoped to current mode', () => {
+  const sections=[
+    {name:'harness:identity',order:-1000,template:'id',text:'id',macro:'{{dsh::section::harness:identity}}'},
+    {name:'tool:bash',order:1000,template:'bash',text:'bash',macro:'{{dsh::section::tool:bash}}'},
+    {name:'tool:read',order:1100,template:'read',text:'read',macro:'{{dsh::section::tool:read}}'},
+  ];
+  const preset=basePreset({dsh_system_prompt_sections:{
+    standard:{'gone:plugin':{mode:'custom',template:'old'}},
+    other:{'tool:bash':{mode:'custom',template:'other mode'}},
+  }});
+  const ui=editor(preset);
+  const info={available:true,modeId:'standard',template:'',text:'',values:{},variables:[],sections,contexts:[]};
+  ui.openDsh(info);
+  const root=ui.get('dsh-template-sections');
+  const toolsLayer=root.children.find(n=>n.dataset?.dshLayer==='tools');
+  const toolsActions=toolsLayer.children[1].children[0].children[1];
+  const disableAllBtn=toolsActions.children[0],resetLayerBtn=toolsActions.children[1];
+  assert.equal(disableAllBtn.disabled,false);
+  assert.equal(resetLayerBtn.disabled,true);
+  disableAllBtn.onclick();
+  assert.equal(ui.preset().dsh_system_prompt_sections.standard['tool:bash'].mode,'disabled');
+  assert.equal(ui.preset().dsh_system_prompt_sections.standard['tool:read'].mode,'disabled');
+  assert.equal(ui.preset().dsh_system_prompt_sections.standard['harness:identity'],undefined);
+  assert.equal(ui.preset().dsh_system_prompt_sections.other['tool:bash'].template,'other mode');
+  assert.equal(disableAllBtn.disabled,true);
+  assert.equal(resetLayerBtn.disabled,false);
+  resetLayerBtn.onclick();
+  assert.equal(ui.preset().dsh_system_prompt_sections.standard['tool:bash'],undefined);
+  assert.equal(ui.preset().dsh_system_prompt_sections.standard['tool:read'],undefined);
+  assert.equal(ui.preset().dsh_system_prompt_sections.standard['gone:plugin'].template,'old');
+
+  const dormantLayer=root.children.find(n=>n.dataset?.dshLayer==='dormant');
+  const clearBtn=dormantLayer.children[1].children[0].children[1].children[0];
+  clearBtn.onclick();
+  assert.equal(ui.preset().dsh_system_prompt_sections.standard,undefined);
+  assert.equal(ui.preset().dsh_system_prompt_sections.other['tool:bash'].template,'other mode');
+});
+
+test('DSH layer filter expands matches without overwriting saved disclosure state and expand/collapse buttons persist', () => {
+  const storage=new Map();
+  const sections=[
+    {name:'harness:identity',order:-1000,template:'id',text:'Harness opener',macro:'{{dsh::section::harness:identity}}'},
+    {name:'tool:bash',order:1000,template:'bash',text:'Check exit code marker',macro:'{{dsh::section::tool:bash}}'},
+    {name:'tool:read',order:1100,template:'read',text:'Inspect text files',macro:'{{dsh::section::tool:read}}'},
+  ];
+  const info={available:true,modeId:'standard',template:'',text:'',values:{},variables:[],sections,contexts:[]};
+  const nodes=new Map();
+  const get=id=>{if(!nodes.has(id))nodes.set(id,element('div'));return nodes.get(id);};
+  const script=dshTemplateUiScript()+readFileSync(new URL('../web/spreset-tools.js',import.meta.url),'utf8').replace(/^export /gm,'')+'\n'+
+    readFileSync(new URL('../web/request-preview.js',import.meta.url),'utf8')+'\n'+
+    readFileSync(new URL('../web/editor.js',import.meta.url),'utf8').replace(/^import .*;\r?\n/gm,'')
+      .replace("await import('./dsh-template-editor.js')",'({ renderDshSections: globalThis.renderDshSections })')
+      .replace('await guard(() => reload())();','');
+  const context={
+    URLSearchParams,structuredClone,console,fetch:async()=>({ok:true,json:async()=>({revision:1})}),
+    observeRequestEvents:()=>()=>{},observeDisplayAvailability:notify=>{notify({available:true});return ()=>{};},
+    location:{search:'?sessionId=s'},
+    localStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},
+    setTimeout:()=>1,clearTimeout(){},confirm:()=>true,
+    Option:function(text,value){const o=element('option');o.textContent=text;o.value=value;return o;},
+    crypto:{randomUUID:()=>'uuid'},
+    window:{addEventListener(){},matchMedia:()=>({matches:false,addEventListener(){}})},
+    document:{getElementById:get,querySelector:()=>element('section'),addEventListener(){},createElement:element,createTextNode:t=>({_text:t,children:[]})},
+  };
+  runInNewContext(script+`;globalThis.openInfo=(p,i)=>{preset=p;state={revision:1,presets:[],sessionMode:'standard',dshSystemTemplate:i};selectedPrompt=DSH_SYSTEM_PROMPT_TEMPLATE_ID;renderEditor();};`,context);
+  context.openInfo(basePreset(),info);
+  const root=get('dsh-template-sections');
+  const toolbar=root.children[0];
+  const filter=toolbar.children[1],expandAll=toolbar.children[2],collapseAll=toolbar.children[3];
+  const identityLayer=root.children.find(n=>n.dataset?.dshLayer==='identity');
+  const toolsLayer=root.children.find(n=>n.dataset?.dshLayer==='tools');
+  assert.equal(identityLayer.open,true,'identity defaults open');
+  assert.equal(toolsLayer.open,false,'tools defaults collapsed');
+
+  filter.value='exit code';filter.oninput();
+  assert.equal(identityLayer.hidden,true);
+  assert.equal(toolsLayer.hidden,false);
+  assert.equal(toolsLayer.open,true);
+  assert.equal(storage.get('dsh-preset-enhance:disclosure:dsh-layer:standard:tools'),undefined,'filtering does not overwrite disclosure preference');
+  const bashPanel=toolsLayer.children[1].children.find(n=>n.dataset?.dshSection==='tool:bash');
+  const readPanel=toolsLayer.children[1].children.find(n=>n.dataset?.dshSection==='tool:read');
+  assert.equal(bashPanel.hidden,false);
+  assert.equal(readPanel.hidden,true);
+
+  filter.value='';filter.oninput();
+  assert.equal(identityLayer.hidden,false);
+  assert.equal(toolsLayer.hidden,false);
+  assert.equal(toolsLayer.open,false,'clearing filter restores previous collapsed state');
+  assert.equal(readPanel.hidden,false);
+
+  expandAll.onclick();
+  assert.equal(toolsLayer.open,true);
+  assert.equal(storage.get('dsh-preset-enhance:disclosure:dsh-layer:standard:tools'),'1');
+  collapseAll.onclick();
+  assert.equal(identityLayer.open,false);
+  assert.equal(toolsLayer.open,false);
+  assert.equal(storage.get('dsh-preset-enhance:disclosure:dsh-layer:standard:identity'),'0');
+  assert.equal(storage.get('dsh-preset-enhance:disclosure:dsh-layer:standard:tools'),'0');
+
+  filter.value='no-such-section-xyz';filter.oninput();
+  const emptyNotice=root.children.find(n=>n.className==='muted dsh-filter-empty');
+  assert.equal(emptyNotice.hidden,false);
 });
 
 test('whole-body/section switches are explicit and preserve overrides of other modes', () => {

@@ -2624,7 +2624,8 @@ function renderDshTemplateMacros() {
   box.append(variables);
   for (const section of info?.sections ?? []) {
     const details = document.createElement('details'), summary = document.createElement('summary'), text = document.createElement('pre');
-    summary.textContent = section.name + ' · ' + section.macro;
+    const orderLabel = typeof section.order === 'number' && Number.isFinite(section.order) ? ' · order ' + section.order : '';
+    summary.textContent = section.name + orderLabel + ' · ' + section.macro;
     text.textContent = section.text;
     const expand = document.createElement('button'); expand.type = 'button'; expand.textContent = '将此段落展开为可编辑正文';
     expand.hidden = !Object.hasOwn(preset.dsh_system_prompt_templates ?? {}, dshTemplateEditMode);

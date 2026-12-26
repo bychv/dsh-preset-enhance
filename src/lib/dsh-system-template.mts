@@ -3,7 +3,7 @@ import { connectionSelection, sessionSelection } from './connection.mjs';
 export { dshTemplateSource } from './dsh-template-source.mjs';
 
 export const DSH_TEMPLATE_ID = 'dsh-preset-enhance:dsh-system-prompt';
-interface Section { name: string; text: string; interpolate?: boolean; retire?: boolean }
+interface Section { name: string; text: string; order?: number; complete?: boolean; interpolate?: boolean; retire?: boolean }
 export interface DshAssembly {
   sections: Section[];
   contexts?: Section[];
@@ -21,7 +21,7 @@ export interface DshSystemTemplate {
   text: string;
   values: Record<string, string>;
   variables: string[];
-  sections: { name: string; template: string; text: string; macro: string }[];
+  sections: { name: string; template: string; text: string; macro: string; order?: number; complete?: boolean }[];
   contexts?: { name: string; text: string }[];
   warnings: string[];
 }
@@ -60,7 +60,14 @@ export function dshTemplateFromAssembly(assembly: DshAssembly, modeId: string): 
       values['dsh::section::' + section.name.toLowerCase()] = text;
       values['dsh::section::' + encodeURIComponent(section.name).toLowerCase()] = text;
     }
-    return { name: section.name, text, template: sectionTemplate(section), macro: '{{dsh::section::' + section.name.replace(/[{}\\]/g, '\\$&') + '}}' };
+    return {
+      name: section.name,
+      text,
+      template: sectionTemplate(section),
+      macro: '{{dsh::section::' + section.name.replace(/[{}\\]/g, '\\$&') + '}}',
+      ...(typeof section.order === 'number' && Number.isFinite(section.order) ? { order: section.order } : {}),
+      ...(section.complete === true ? { complete: true } : {}),
+    };
   });
   const text = sections.map(s => s.text).filter(Boolean).join('\n\n');
   if (missing.size === 0) values['dsh::prompt'] = text;

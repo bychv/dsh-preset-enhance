@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readDshSystemTemplate, withoutDshPrompt } from '../lib/dsh-system-template.mjs';
+import { readDshSystemTemplate, dshTemplateFromAssembly, withoutDshPrompt } from '../lib/dsh-system-template.mjs';
 import { compilePreset, validatePreset } from '../lib/preset.mjs';
 import { createMacroContext, renderMacros } from '../lib/macros.mjs';
 import { readRequestSettings } from '../lib/request-settings.mjs';
@@ -166,4 +166,38 @@ test('section configuration validation rejects malformed or oversized imports', 
     assert.throws(()=>validatePreset({...preset,dsh_system_prompt_sections:value}),/段落|sections/);
   }
   assert.doesNotThrow(()=>validatePreset({...preset,dsh_system_prompt_sections:{standard:{x:{mode:'custom',template:''},y:{mode:'disabled',future:1}}}}));
+});
+
+test('dshTemplateFromAssembly keeps finite order and complete:true while omitting invalid or absent metadata', () => {
+  const info = dshTemplateFromAssembly({
+    sections: [
+      { name: 'harness:identity', order: -1000, text: 'id' },
+      { name: 'deployment:persona-prefix', order: 0, complete: true, text: 'pre' },
+      { name: 'tool:bash', order: 1000, complete: false, text: 'bash' },
+      { name: 'missing:order', text: 'plain' },
+      { name: 'nan:order', order: Number.NaN, text: 'nan' },
+      { name: 'inf:order', order: Number.POSITIVE_INFINITY, text: 'inf' },
+      { name: 'retired:one', order: 50, retire: true, text: 'gone' },
+    ],
+    variables: {},
+  }, 'standard');
+  assert.deepEqual(info.sections.map(s => s.name), [
+    'harness:identity',
+    'deployment:persona-prefix',
+    'tool:bash',
+    'missing:order',
+    'nan:order',
+    'inf:order',
+  ]);
+  const byName = name => info.sections.find(s => s.name === name);
+  assert.equal(byName('harness:identity').order, -1000);
+  assert.equal(Object.hasOwn(byName('harness:identity'), 'complete'), false);
+  assert.equal(byName('deployment:persona-prefix').order, 0);
+  assert.equal(byName('deployment:persona-prefix').complete, true);
+  assert.equal(byName('tool:bash').order, 1000);
+  assert.equal(Object.hasOwn(byName('tool:bash'), 'complete'), false);
+  for (const name of ['missing:order', 'nan:order', 'inf:order']) {
+    assert.equal(Object.hasOwn(byName(name), 'order'), false, `${name} should omit invalid/absent order`);
+    assert.equal(Object.hasOwn(byName(name), 'complete'), false);
+  }
 });
