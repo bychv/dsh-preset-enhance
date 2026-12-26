@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { PresetStore } from '../lib/store.mjs';
+import { compilePreset } from '../lib/preset.mjs';
 import { apply } from '../index.mjs';
 
 const msg = (id, role, text) => ({ id, role, content: [{ type: 'text', text }], source: { kind: 'user' } });
@@ -473,5 +474,45 @@ test('reselecting and editing preserve inherited order until the group is retire
     record.preset.prompt_order.pop();
     await h.postApi({ action: 'save', name: record.name, id: 'A', preset: record.preset });
     for (const id of ['parent', 'child', 'third']) assert.equal(await h.send(id), 'default group');
+  } finally { await h.cleanup(); }
+});
+
+test('/preset save stores literal dialogue without switching sessions or leaking host context', async () => {
+  const h = await createSubagentHarness();
+  try {
+    const { agent, session } = h.registerSession('source');
+    const run = rawInput => h.commands.get('preset').handler({ rawInput, agent });
+    assert.equal((await run('save')).kind, 'error');
+    const input = 'Hello {{setglobalvar::x::1}} \\{JSON}';
+    session.deriveMessages = () => [
+      msg('s', 'system', 'private'),
+      ...['skill-catalog', 'time-context', 'runtime-context', 'compact-checkpoint', 'plugin'].map(kind =>
+        ({ ...msg(kind, 'user', 'private'), source: { kind } })),
+      { ...msg('u', 'user', input), content: [{ type: 'text', text: input }, { type: 'image', data: 'private' }] },
+      { role: 'assistant', content: [{ type: 'tool-call', arguments: 'private' }] },
+      msg('tool', 'tool', 'private'),
+      { role: 'assistant', source: { kind: 'model' }, content: [
+        { type: 'reasoning', text: 'private' }, { type: 'text', text: '<think>private</think>Reply' },
+      ] },
+    ];
+    assert.equal((await run('save Demo ABC')).kind, 'success');
+    assert.equal((await run('save Demo ABC')).kind, 'error');
+    const state = await h.store.read();
+    assert.equal(state.presets.length, 1);
+    assert.equal(state.selectedPresetId, null);
+    assert.equal(state.bindings.source, undefined);
+    const [record] = state.presets;
+    assert.equal(record.name, 'Demo ABC');
+    assert.doesNotMatch(JSON.stringify(record), /private/);
+    const compiled = compilePreset(record.preset, [msg('next', 'user', 'New')], {});
+    assert.deepEqual(compiled.messages.map(m => [m.role, m.content[0].text]),
+      [['user', input], ['assistant', 'Reply'], ['user', 'New']]);
+    assert.equal(compiled.global.x, undefined);
+    h.registerSession('other');
+    assert.equal(await h.send('other', 'New'), 'New');
+    await h.postApi({ action: 'select-session-preset', sessionId: 'other', presetId: record.id });
+    assert.equal(await h.send('other', 'New'), input);
+    assert.equal((await run('save')).kind, 'success');
+    assert.equal((await h.store.read()).presets.length, 2);
   } finally { await h.cleanup(); }
 });

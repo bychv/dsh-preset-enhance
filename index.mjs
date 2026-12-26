@@ -11,12 +11,12 @@ import { homedir } from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
 export { Config } from './lib/plugin-config.mjs';
 import { createChatModelCatalog } from './lib/chat-models.mjs';
-import { repairOrderGroups, PresetStore } from './lib/store.mjs';
+import { fallbackPreset, repairOrderGroups, PresetStore } from './lib/store.mjs';
 import { CompilationCache, macroChanges, replayMacros } from './lib/session-compilation.mjs';
 import { createTemplateRegistry } from './lib/template-registry.mjs';
 import { resolveTemplateBindings, selectTemplate, templateCatalogWithFingerprints, templateBindings } from './lib/template-bindings.mjs';
 import { prepareDynamicTemplates } from './lib/dynamic-templates.mjs';
-import { DYNAMIC_PREFILL_ID, trackPrefillTurns } from './lib/external-prefill.mjs';
+import { projectConversationMessage, DYNAMIC_PREFILL_ID, trackPrefillTurns } from './lib/external-prefill.mjs';
 import { RequestSnapshots, traceRequest, previewMessages, messageOrigins } from './lib/request-preview.mjs';
 import { PRESET_TEMPLATES_SERVICE } from './templates.mjs';
 import { compilePreset, validatePreset, getOrder, dshSystemPromptEnabled, lastContentRole } from './lib/preset.mjs';
@@ -1319,7 +1319,7 @@ export async function apply(ctx, config = {}) {
                         const [removed] = state.presets.splice(index, 1);
                         const fallback = state.presets.find(preset => preset.id === state.selectedPresetId) ??
                             state.presets.find(preset => preset.id === state.defaultPresetId) ??
-                            state.presets[index] ?? state.presets[index - 1] ?? state.presets[0];
+                            fallbackPreset(state, index);
                         if (state.selectedPresetId === removed.id)
                             state.selectedPresetId = fallback?.id ?? null;
                         if (state.defaultPresetId === removed.id)
@@ -1643,15 +1643,58 @@ function validateBinding(state, body) {
         markers,
     });
 }
+async function saveConversation(store, session, name) {
+    if (name.length > 200)
+        return { kind: 'error', text: '预设名称不能超过 200 个字符' };
+    const prompts = [];
+    for (const message of session.deriveMessages?.() ?? []) {
+        // DSH also uses the user role for skill catalogs, clock updates and other host context.
+        const source = message.source?.kind;
+        if (source && source !== 'user' && source !== 'model')
+            continue;
+        const row = projectConversationMessage(message);
+        if (!row?.text)
+            continue;
+        const number = prompts.length + 1;
+        // Replaying a conversation must not execute macros supplied by either participant.
+        const content = row.text.replace(/[{}]/g, '\\$&');
+        if (content.length > 2_000_000 || number >= 2000) {
+            return { kind: 'error', text: '会话超过预设条目或单条正文长度限制，未保存。' };
+        }
+        prompts.push({ identifier: 'dialogue-' + number, role: row.role, content,
+            name: (row.role === 'user' ? '用户 ' : '助手 ') + number });
+    }
+    if (!prompts.length)
+        return { kind: 'error', text: '当前会话没有可保存的对话正文。' };
+    prompts.push({ identifier: 'chatHistory', name: '聊天记录', role: 'user', marker: true });
+    const preset = validatePreset({ prompts, prompt_order: [{ character_id: 100001,
+                order: prompts.map(({ identifier }) => ({ identifier, enabled: true })) }] });
+    if (Buffer.byteLength(JSON.stringify(preset)) > 30 * 1024 * 1024) {
+        return { kind: 'error', text: '会话超过预设编辑器大小限制，未保存。' };
+    }
+    const title = name || '会话 ' + new Date().toLocaleString('zh-CN', { hour12: false });
+    return store.transaction(state => {
+        if (state.presets.some(record => record.name === title)) {
+            return { kind: 'error', text: '已有同名预设，请用 /preset save 其他名称 保存。' };
+        }
+        state.presets.push({ id: randomUUID(), editVersion: randomUUID(), name: title, preset, sessionSnapshot: true });
+        state.revision++;
+        return { kind: 'success', text: `已将 ${prompts.length - 1} 条正文保存为预设「${title}」，可在右侧栏选择使用。` };
+    });
+}
 function presetCommand(store, { resolveSessionBinding, defaultRecordForSession }) {
     return {
         name: 'preset',
-        description: '切换当前会话的预设注入（/preset [on|off|status]）',
-        input: { hint: '[on|off|status]' },
+        description: '切换预设注入、查看状态或将当前会话保存为预设',
+        input: { hint: '[on|off|status|save [名称]]' },
         handler: async (invocation) => {
-            const input = String(invocation.rawInput ?? '').trim().toLowerCase();
+            const raw = String(invocation.rawInput ?? '').trim();
+            const save = /^save(?:\s+(.+))?$/i.exec(raw);
+            if (save)
+                return saveConversation(store, invocation.agent.session, save[1] ?? '');
+            const input = raw.toLowerCase();
             if (!['', 'on', 'off', 'status'].includes(input)) {
-                return { kind: 'error', text: '用法：/preset [on|off|status]' };
+                return { kind: 'error', text: '用法：/preset [on|off|status|save [名称]]' };
             }
             const session = invocation.agent.session;
             const sessionKey = session.id ?? '';
@@ -1965,7 +2008,7 @@ function defaultRecord(state, modeId) {
     const modeDefault = ownGet(state.modeDefaultPresets, modeId);
     return state.presets.find(p => p.id === modeDefault) ??
         state.presets.find(p => p.id === state.selectedPresetId) ??
-        state.presets.find(p => p.id === state.defaultPresetId) ?? state.presets[0];
+        state.presets.find(p => p.id === state.defaultPresetId) ?? fallbackPreset(state);
 }
 function defaultBinding(state, modeId) {
     const record = defaultRecord(state, modeId);

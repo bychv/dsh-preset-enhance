@@ -376,6 +376,7 @@ export interface PresetPackageDocument {
 }
 
 export interface PresetRecord {
+  sessionSnapshot?: boolean;
   id: string;
   name: string;
   preset: SillyTavernPreset;

@@ -85,6 +85,12 @@ export function repairOrderGroups(state: PresetState, records = state.presets): 
   }
 }
 
+// Conversation snapshots can contain private text. Never pick one implicitly, even in an empty library.
+export function fallbackPreset(state: PresetState, index = 0) {
+  const eligible = (record: PresetState['presets'][number]) => record && !record.sessionSnapshot;
+  return [state.presets[index], state.presets[index - 1]].find(eligible) ?? state.presets.find(eligible);
+}
+
 function normalize(state: PresetState): PresetState {
   state.presets = Array.isArray(state.presets) ? state.presets : [];
   repairOrderGroups(state);
@@ -114,10 +120,10 @@ function normalize(state: PresetState): PresetState {
   // fully compatible chat-completions path rather than silently choosing Messages.
   state.protocolMode = state.protocolMode === 'messages' ? 'messages' : 'chat-completions';
   delete state.prefixRelayUrl;
-  state.selectedPresetId ??= state.defaultPresetId ?? state.presets[0]?.id ?? null;
+  state.selectedPresetId ??= state.defaultPresetId ?? fallbackPreset(state)?.id ?? null;
   if (!state.presets.some(preset => preset?.id === state.selectedPresetId)) {
     state.selectedPresetId = state.presets.find(preset => preset?.id === state.defaultPresetId)?.id ??
-      state.presets[0]?.id ?? null;
+      fallbackPreset(state)?.id ?? null;
   }
   state.autoEnableModes = [...new Set([...AUTO_PRESET_MODE_IDS, ...(Array.isArray(state.autoEnableModes) ? state.autoEnableModes : [])])];
   state.autoEnableSince = recordOf<number>(state.autoEnableSince);
