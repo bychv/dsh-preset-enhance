@@ -683,6 +683,7 @@ const chatConnection = () => {
     ...['display-regex', 'prompt-regex', 'macros', 'compaction', 'dsh-template-source'].map(file => [`${BASE}/regex/${file}.mjs`, [`lib/${file}.mjs`, 'text/javascript']] as [string, [string, string]]),
     [`${BASE}/spreset-tools.js`, ['web/spreset-tools.js', 'text/javascript']],
     [`${BASE}/dsh-template-editor.js`, ['web/dsh-template-editor.js', 'text/javascript']],
+    [`${BASE}/prompt-order-drag.js`, ['web/prompt-order-drag.js', 'text/javascript']],
     [`${BASE}/disclosures.js`, ['web/disclosures.js', 'text/javascript']],
     [`${BASE}/scroll-state.js`, ['web/scroll-state.js', 'text/javascript']],
     [`${BASE}/editor.js`, ['web/editor.js', 'text/javascript']],

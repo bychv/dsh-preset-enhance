@@ -379,3 +379,105 @@ test('strip-harness-headers toggle saves global preference and updates state', a
   assert.equal(requests.at(-1).enabled, false);
   assert.match(ui.get('status').textContent, /已关闭移除内置适配器/);
 });
+
+test('prompt workspace exposes filter chips, drag handles, metadata badges, pager and mobile view switch', () => {
+  const html = readFileSync(new URL('../web/index.html', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('../web/editor.css', import.meta.url), 'utf8');
+  assert.match(html, /id="prompt-mobile-switch"/);
+  assert.match(html, /id="prompt-filter-chips"/);
+  assert.match(html, /id="prompt-back-list"/);
+  assert.match(html, /id="prompt-prev"/);
+  assert.match(html, /id="prompt-next"/);
+  assert.match(html, /data-preset-disclosure="unused-prompts"/);
+  assert.match(css, /@media\s*\(hover:\s*none\)/);
+  assert.match(css, /\.item-drag-handle/);
+  assert.match(css, /\.item\.is-dragging/);
+
+  const nodes = new Map();
+  const makeNode = () => {
+    const el = {
+      checked: false, value: '', dataset: {}, style: { setProperty() {} }, hidden: false, children: [],
+      attributes: {}, scrollTop: 0, className: '',
+      classList: { toggle() {}, add() {}, remove() {}, contains() { return false; } },
+      append(...items) { el.children.push(...items); },
+      replaceChildren(...items) { el.children = [...items]; },
+      addEventListener() {}, querySelector: () => makeNode(), querySelectorAll: () => [],
+      setAttribute(k, v) { el.attributes[k] = String(v); }, getAttribute(k) { return el.attributes[k]; },
+    };
+    return el;
+  };
+  const get = id => { if (!nodes.has(id)) nodes.set(id, makeNode()); return nodes.get(id); };
+  const context = {
+    observeRequestEvents: () => () => {},
+    observeDisplayAvailability: notify => { notify({ available: true }); return () => {}; },
+    URLSearchParams, structuredClone, console, fetch: async () => { throw new Error('offline'); },
+    Option: function Option(text = '', value = '') { return { textContent: text, value: String(value), text }; },
+    location: { search: '?sessionId=s' },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    setTimeout: () => 1, clearTimeout() {},
+    window: { addEventListener() {}, matchMedia: () => ({ matches: false, addEventListener() {} }) },
+    document: { getElementById: get, querySelector: makeNode, querySelectorAll: () => [], addEventListener() {}, createElement: makeNode },
+  };
+  runInNewContext(script + `
+    renderEditor = () => {};
+    globalThis.promptUi = {
+      open(value) {
+        state = { revision: 1, presets: [], sessionMode: 'standard', toolCatalogs: {}, outputExtractionTemplate: 'format' };
+        $('order').value = '100001';
+        preset = value; selectedPrompt = order()[0]?.identifier ?? ''; renderList();
+      },
+    };
+  `, context);
+  context.promptUi.open({
+    dsh_system_prompt_enabled: true,
+    prompts: [
+      { identifier: 'chatHistory', name: 'Chat History', marker: true, role: 'user' },
+      { identifier: 'p1', name: 'Enabled Depth', role: 'system', content: 'alpha', injection_position: 1, injection_depth: 2, contextFiles: [{ name: 'a.txt', mediaType: 'text/plain', size: 1 }] },
+      { identifier: 'p2', name: 'Disabled Normal', role: 'user', content: 'beta', injection_position: 0 },
+    ],
+    prompt_order: [{
+      character_id: 100001,
+      order: [
+        { identifier: 'chatHistory', enabled: true },
+        { identifier: 'p1', enabled: true },
+        { identifier: 'p2', enabled: false },
+      ],
+    }],
+  });
+
+  // Pinned DSH + 3 ordered items => 3/4 enabled.
+  assert.equal(get('used-count').textContent, '3/4 启用');
+  const renderedRows = get('used-prompts').children;
+  assert.equal(renderedRows[0].dataset.fixed, '1');
+  assert.equal(renderedRows[2].dataset.movable, '1');
+  assert.equal(renderedRows[2].children[0].className, 'item-drag-handle');
+  const p1Entry = renderedRows[2].children.find(n => n.className === 'entry');
+  assert.ok(p1Entry.children.some(n => n.textContent === '@D2'), 'depth badge shown');
+  assert.ok(p1Entry.children.some(n => n.textContent === '📎1'), 'context file count badge shown');
+
+  // Filter chips narrow used list accurately.
+  get('prompt-filter-chips').onclick({ target: { closest: () => ({ dataset: { promptFilter: 'depth' } }) } });
+  assert.equal(get('used-prompts').children.length, 1);
+  assert.equal(get('used-prompts').children[0].dataset.promptId, 'p1');
+  get('prompt-filter-chips').onclick({ target: { closest: () => ({ dataset: { promptFilter: 'disabled' } }) } });
+  assert.equal(get('used-prompts').children.length, 1);
+  assert.equal(get('used-prompts').children[0].dataset.promptId, 'p2');
+  get('prompt-filter-chips').onclick({ target: { closest: () => ({ dataset: { promptFilter: 'all' } }) } });
+  assert.equal(get('used-prompts').children.length, 4);
+
+  // Mobile narrow-pane switch updates dataset and entry selection opens editor.
+  get('prompt-view-editor').onclick();
+  assert.equal(get('prompt-workspace').dataset.narrowPane, 'editor');
+  get('prompt-back-list').onclick();
+  assert.equal(get('prompt-workspace').dataset.narrowPane, 'list');
+  p1Entry.onclick();
+  assert.equal(get('prompt-workspace').dataset.narrowPane, 'editor');
+
+  // Prev / next pager steps through order list.
+  assert.equal(get('prompt-nav-pos').textContent, '顺序表 3 / 4');
+  get('prompt-next').onclick();
+  assert.equal(get('prompt-nav-pos').textContent, '顺序表 4 / 4');
+  assert.equal(get('prompt-next').disabled, true);
+  get('prompt-prev').onclick();
+  assert.equal(get('prompt-nav-pos').textContent, '顺序表 3 / 4');
+});
