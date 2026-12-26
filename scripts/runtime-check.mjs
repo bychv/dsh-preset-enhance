@@ -35,8 +35,11 @@ try {
   });
   await apply({ on: ctx.on.bind(ctx), llm: ctx.llm, sessions: ctx.sessions, effect() {} },
     { dataFile: file, agentPresetRoot: join(dir, '.agent-presets') });
-  const agent = await ctx.agentLoop.create('preset-runtime', { provider: 'mock', model: 'mock', cwd: dir },
-    { agentPreset: AGENT_PRESET_ID });
+  const agentOptions = { provider: 'mock', model: 'mock', cwd: dir };
+  const meta = { cwd: dir, agentPreset: AGENT_PRESET_ID };
+  const agent = typeof ctx.agents?.create === 'function'
+    ? (await ctx.agents.create({ sessionId: 'preset-runtime', agentOptions, meta })).agent
+    : await ctx.agentLoop.create('preset-runtime', agentOptions, meta);
   for (const text of ['first', 'second']) {
     agent.followup(createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } }));
     await agent.whenIdle();
