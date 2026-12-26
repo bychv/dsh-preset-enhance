@@ -2084,14 +2084,14 @@ function writeToolCalls(prompt) {
   const calls = [];
   const results = [];
   let anyResult = false;
-  for (const row of rows) {
+  for (const [index, row] of Array.from(rows).entries()) {
     const fields = row.querySelectorAll('input, textarea');
     const toolName = fields[0].value.trim();
     if (!toolName) continue;
     const rawArgs = fields[1].value.trim();
     let parsed = '{}';
     if (rawArgs) { try { parsed = JSON.stringify(JSON.parse(rawArgs)); } catch { parsed = rawArgs; } }
-    calls.push({ name: toolName, arguments: parsed });
+    calls.push({ ...prompt.tool_calls?.[index], name: toolName, arguments: parsed });
     const text = fields[2].value;
     results.push(text);
     if (text.trim()) anyResult = true;

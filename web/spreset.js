@@ -1119,7 +1119,7 @@ function toolCallField(source, isTemplate) {
         if (text) { try { parsed = JSON.stringify(JSON.parse(text)); } catch { parsed = text; } }
         const callsNow = Array.isArray(source.tool_calls) ? source.tool_calls : [];
         if (!toolName) return;
-        callsNow[index] = { name: toolName, arguments: parsed };
+        callsNow[index] = { ...callsNow[index], name: toolName, arguments: parsed };
         source.tool_calls = callsNow;
         source.tool_call_id = 'self';
         const resultsNow = Array.isArray(source.tool_results) ? source.tool_results : callsNow.map(() => '');

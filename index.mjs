@@ -16,7 +16,8 @@ import { CompilationCache, macroChanges, replayMacros } from './lib/session-comp
 import { createTemplateRegistry } from './lib/template-registry.mjs';
 import { resolveTemplateBindings, selectTemplate, templateCatalogWithFingerprints, templateBindings } from './lib/template-bindings.mjs';
 import { prepareDynamicTemplates } from './lib/dynamic-templates.mjs';
-import { projectConversationMessage, DYNAMIC_PREFILL_ID, trackPrefillTurns } from './lib/external-prefill.mjs';
+import { conversationPreset } from './lib/conversation-preset.mjs';
+import { DYNAMIC_PREFILL_ID, trackPrefillTurns } from './lib/external-prefill.mjs';
 import { RequestSnapshots, traceRequest, previewMessages, messageOrigins } from './lib/request-preview.mjs';
 import { PRESET_TEMPLATES_SERVICE } from './templates.mjs';
 import { compilePreset, validatePreset, getOrder, dshSystemPromptEnabled, lastContentRole } from './lib/preset.mjs';
@@ -1646,31 +1647,12 @@ function validateBinding(state, body) {
 async function saveConversation(store, session, name) {
     if (name.length > 200)
         return { kind: 'error', text: '预设名称不能超过 200 个字符' };
-    const prompts = [];
-    for (const message of session.deriveMessages?.() ?? []) {
-        // DSH also uses the user role for skill catalogs, clock updates and other host context.
-        const source = message.source?.kind;
-        if (source && source !== 'user' && source !== 'model')
-            continue;
-        const row = projectConversationMessage(message);
-        if (!row?.text)
-            continue;
-        const number = prompts.length + 1;
-        // Replaying a conversation must not execute macros supplied by either participant.
-        const content = row.text.replace(/[{}]/g, '\\$&');
-        if (content.length > 2_000_000 || number >= 2000) {
-            return { kind: 'error', text: '会话超过预设条目或单条正文长度限制，未保存。' };
-        }
-        prompts.push({ identifier: 'dialogue-' + number, role: row.role, content,
-            name: (row.role === 'user' ? '用户 ' : '助手 ') + number });
+    let preset;
+    try {
+        preset = conversationPreset(session.deriveMessages?.() ?? []);
     }
-    if (!prompts.length)
-        return { kind: 'error', text: '当前会话没有可保存的对话正文。' };
-    prompts.push({ identifier: 'chatHistory', name: '聊天记录', role: 'user', marker: true });
-    const preset = validatePreset({ prompts, prompt_order: [{ character_id: 100001,
-                order: prompts.map(({ identifier }) => ({ identifier, enabled: true })) }] });
-    if (Buffer.byteLength(JSON.stringify(preset)) > 30 * 1024 * 1024) {
-        return { kind: 'error', text: '会话超过预设编辑器大小限制，未保存。' };
+    catch (error) {
+        return { kind: 'error', text: error instanceof Error ? error.message : '会话读取失败，未保存。' };
     }
     const title = name || '会话 ' + new Date().toLocaleString('zh-CN', { hour12: false });
     return store.transaction(state => {
@@ -1679,7 +1661,7 @@ async function saveConversation(store, session, name) {
         }
         state.presets.push({ id: randomUUID(), editVersion: randomUUID(), name: title, preset, sessionSnapshot: true });
         state.revision++;
-        return { kind: 'success', text: `已将 ${prompts.length - 1} 条正文保存为预设「${title}」，可在右侧栏选择使用。` };
+        return { kind: 'success', text: `已将 ${preset.prompts.length - 1} 条会话记录保存为预设「${title}」，可在右侧栏选择使用。分享前请检查思考内容和工具数据。` };
     });
 }
 function presetCommand(store, { resolveSessionBinding, defaultRecordForSession }) {

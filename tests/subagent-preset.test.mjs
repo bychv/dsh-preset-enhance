@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { PresetStore } from '../lib/store.mjs';
+import { serializeMessages } from '../vendor/deepseek-chat/serialize.mjs';
+import { encodePresetPackage, decodePresetDocument } from '../lib/preset-package.mjs';
 import { compilePreset } from '../lib/preset.mjs';
 import { apply } from '../index.mjs';
 
@@ -489,10 +491,8 @@ test('/preset save stores literal dialogue without switching sessions or leaking
       ...['skill-catalog', 'time-context', 'runtime-context', 'compact-checkpoint', 'plugin'].map(kind =>
         ({ ...msg(kind, 'user', 'private'), source: { kind } })),
       { ...msg('u', 'user', input), content: [{ type: 'text', text: input }, { type: 'image', data: 'private' }] },
-      { role: 'assistant', content: [{ type: 'tool-call', arguments: 'private' }] },
-      msg('tool', 'tool', 'private'),
       { role: 'assistant', source: { kind: 'model' }, content: [
-        { type: 'reasoning', text: 'private' }, { type: 'text', text: '<think>private</think>Reply' },
+        { type: 'reasoning', text: 'reason A' }, { type: 'text', text: '<think>reason B</think>Reply' },
       ] },
     ];
     assert.equal((await run('save Demo ABC')).kind, 'success');
@@ -505,7 +505,8 @@ test('/preset save stores literal dialogue without switching sessions or leaking
     assert.equal(record.name, 'Demo ABC');
     assert.doesNotMatch(JSON.stringify(record), /private/);
     const compiled = compilePreset(record.preset, [msg('next', 'user', 'New')], {});
-    assert.deepEqual(compiled.messages.map(m => [m.role, m.content[0].text]),
+    assert.equal(compiled.messages[1].content[0].text, 'reason A\nreason B');
+    assert.deepEqual(compiled.messages.map(m => [m.role, m.content.at(-1).text]),
       [['user', input], ['assistant', 'Reply'], ['user', 'New']]);
     assert.equal(compiled.global.x, undefined);
     h.registerSession('other');
@@ -514,5 +515,69 @@ test('/preset save stores literal dialogue without switching sessions or leaking
     assert.equal(await h.send('other', 'New'), input);
     assert.equal((await run('save')).kind, 'success');
     assert.equal((await h.store.read()).presets.length, 2);
+  } finally { await h.cleanup(); }
+});
+
+test('/preset save round-trips reasoning, parallel calls and ordered results through the share format', async () => {
+  const h = await createSubagentHarness();
+  try {
+    const { agent, session } = h.registerSession('calls');
+    const literal = '{{incglobalvar::x}}';
+    const arg = JSON.stringify({ query: literal });
+    const history = [
+      msg('u', 'user', 'start'),
+      { role: 'assistant', source: { kind: 'model' }, content: [
+        { type: 'reasoning', text: 'R' }, { type: 'reasoning', text: '1' },
+        { type: 'text', text: literal },
+        { type: 'tool-call', id: 'a', name: 'one', arguments: arg },
+        { type: 'tool-call', id: 'b', name: 'two', arguments: { n: 2 } },
+      ] },
+      { role: 'tool', toolCallId: 'b', isError: true, content: [{ type: 'text', text: 'failed' }] },
+      { role: 'tool', source: { kind: 'tool', callId: 'a' }, content: [
+        { type: 'text', text: literal }, { type: 'image', data: 'omitted' },
+      ] },
+      { role: 'assistant', content: [{ type: 'tool-call', id: 'c', name: 'three', arguments: '{}' }] },
+      { role: 'user', content: [{ type: 'tool-result', toolCallId: 'c', content: [{ type: 'text', text: 'OK' }] }] },
+      { role: 'assistant', content: [{ type: 'reasoning', text: literal }, { type: 'text', text: 'Done' }] },
+    ];
+    session.deriveMessages = () => history;
+    const before = structuredClone(history);
+    const run = () => h.commands.get('preset').handler({ rawInput: 'save Tools', agent });
+    assert.equal((await run()).kind, 'success');
+    assert.deepEqual(history, before);
+    const state = await h.store.read();
+    const doc = encodePresetPackage(state.presets[0], state);
+    assert.doesNotMatch(JSON.stringify(doc), /omitted/);
+    const { preset } = decodePresetDocument(JSON.parse(JSON.stringify(doc)));
+    const compiled = compilePreset(preset, [msg('q', 'user', 'next')]);
+    const wire = serializeMessages(compiled.messages, { fillMissingReasoning: false });
+    assert.deepEqual(wire.map(m => m.role), ['user', 'assistant', 'tool', 'tool', 'assistant', 'tool', 'assistant', 'user']);
+    assert.equal(wire[1].reasoning_content, 'R1');
+    assert.equal(wire[1].content, literal);
+    assert.deepEqual(wire[1].tool_calls.map(t => [t.id, t.function.name, t.function.arguments]),
+      [['a', 'one', arg], ['b', 'two', '{"n":2}']]);
+    assert.deepEqual(wire.filter(m => m.role === 'tool').map(m => [m.tool_call_id, m.content]),
+      [['a', literal], ['b', 'failed'], ['c', 'OK']]);
+    assert.equal(compiled.messages[3].isError, true);
+    assert.equal(wire[4].reasoning_content, '');
+    assert.equal(wire[6].reasoning_content, literal);
+    assert.equal(compiled.global.x, undefined);
+  } finally { await h.cleanup(); }
+});
+
+test('/preset save refuses incomplete or ambiguous tool history without creating a partial preset', async () => {
+  const h = await createSubagentHarness();
+  try {
+    const { agent, session } = h.registerSession('stale');
+    const call = { type: 'tool-call', id: 'a', name: 'one', arguments: '{}' };
+    const assistant = { role: 'assistant', content: [call] };
+    const result = { role: 'tool', toolCallId: 'a', content: [] };
+    for (const rows of [[assistant], [result], [assistant, msg('u2', 'user', 'another turn'), result],
+      [assistant, result, result], [{ role: 'assistant', content: [call, call] }]]) {
+      session.deriveMessages = () => [msg('u', 'user', 'start'), ...rows];
+      const reply = await h.commands.get('preset').handler({ rawInput: 'save Tools', agent });
+      assert.equal(reply.kind, 'error');
+      assert.equal((await h.store.read()).presets.length, 0);
+    }
   } finally { await h.cleanup(); }
 });

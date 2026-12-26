@@ -365,7 +365,7 @@ export function compilePreset(preset: SillyTavernPreset, history: HostMessage[] 
       if (calls.length > 0 || (p.reasoning ?? '').trim()) {
         // Thinking must ride on the assistant turn that carries the call: the wire field is
         // `reasoning_content` on that row, and the serializer maps a reasoning block onto it.
-        const thinking = (p.reasoning ?? '').trim() ? [{ type: 'reasoning', text: p.reasoning } as unknown] : [];
+        const thinking = typeof p.reasoning === 'string' ? [{ type: 'reasoning', text: p.reasoning } as unknown] : [];
         // Visible text on the calling turn, ahead of the call blocks.
         const spoken = (p.call_text ?? '').trim() ? [{ type: 'text', text: p.call_text } as unknown] : [];
         pair.push({ id: `preset:${options.seed ?? 'preview'}:${p.identifier}:call`, role: 'assistant',
@@ -385,6 +385,7 @@ export function compilePreset(preset: SillyTavernPreset, history: HostMessage[] 
           // skipped. The reference prefill plugin does the same with its DEFAULT_RESULT.
           const text = raw.trim() ? raw : '(no output)';
           pair.push({ id: `preset:${options.seed ?? 'preview'}:${p.identifier}:result:${position}`, role: 'tool', toolCallId,
+            ...(p.tool_calls?.[position]?.isError === true ? { isError: true } : {}),
             content: [{ type: 'text', text }],
             source: { kind: 'plugin', plugin: 'dsh-preset-enhance' } } as HostMessage);
         });

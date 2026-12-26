@@ -117,6 +117,8 @@
 - 条目文本（`content`）是**共享**的工具结果正文。每个调用都会得到一条结果消息：该项自己的 `tool_results` 非空时用它，否则用 `content`，两者都为空则发送 `(no output)`。绝不能出现"只有调用没有结果"——那会让整轮请求被接口拒绝。
 - `tool` 条目不能是标记条目，也不能携带上下文文件（工具结果里放图宿主不支持，规则同 user-only）。
 
+`/preset save` 也使用这一结构保存历史工具调用。每项 `tool_calls` 保留原始 `id`，若结果为错误则包含 `isError: true`，重放时还原到 DSH 对应的工具结果。预设不会携带工具实现或自动执行旧调用。
+
 **思考内容（`reasoning`）**：可选文本字段，发出时变成模型的 `reasoning_content`，位于本条消息之前。只允许 `assistant`、`model`、`tool` 角色：
 
 ```json
@@ -128,7 +130,7 @@
 
 - 对 `tool` 条目，思考挂在**承载调用的那条 assistant 消息**上，位于 `tool_calls` 之前。
 - 对 `assistant`/`model` 条目，思考位于正文之前。
-- 会占用 prompt tokens；留空则不产出 reasoning 块。
+- 会占用 prompt tokens。工具条目显式保存 `reasoning: ""` 时会保留空思考块，便于要求回传该字段的接口重放历史。
 **多调用与逐项结果**：`tool_calls` 可以有多个调用，用 `tool_results` 按下标逐个给结果；不写则所有调用共用 `content`。
 
 ```json

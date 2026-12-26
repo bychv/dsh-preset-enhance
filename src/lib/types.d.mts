@@ -189,7 +189,7 @@ export interface PresetPrompt {
    * Only for `role: 'tool'`: the fabricated call(s) this entry emits. The compiler mints the ids and
    * pairs them with the entry's text, so the reset works without touching a real tool.
    */
-  tool_calls?: { name: string; arguments?: string | Record<string, unknown>; id?: string }[];
+  tool_calls?: { name: string; arguments?: string | Record<string, unknown>; id?: string; isError?: boolean }[];
   /**
    * Only for `role: 'tool'`: which call the text answers. `"self"` (or empty) means the call this
    * same entry fabricates; any other value must be one of the entry's own call ids.
