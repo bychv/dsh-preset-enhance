@@ -60,6 +60,9 @@
   --role-dsh: #fbbf24;
   --role-dsh-bg: rgba(251, 191, 36, 0.13);
   --role-dsh-border: rgba(251, 191, 36, 0.30);
+  --role-tool: #2dd4bf;
+  --role-tool-bg: rgba(45, 212, 191, 0.13);
+  --role-tool-border: rgba(45, 212, 191, 0.30);
   --json-key: #93c5fd;
   --json-string: #6ee7b7;
   --json-number: #fcd34d;
@@ -136,6 +139,9 @@
     --role-dsh: #b45309;
     --role-dsh-bg: rgba(217, 119, 6, 0.10);
     --role-dsh-border: rgba(217, 119, 6, 0.26);
+    --role-tool: #0f766e;
+    --role-tool-bg: rgba(15, 118, 110, 0.09);
+    --role-tool-border: rgba(15, 118, 110, 0.25);
     --json-key: #2563eb;
     --json-string: #059669;
     --json-number: #b45309;
@@ -549,6 +555,7 @@ body.is-prompt-dragging, body.is-prompt-dragging * { cursor: grabbing !important
 .item .entry-badge.role-assistant { color: var(--role-ast); background: var(--role-ast-bg); border-color: var(--role-ast-border); }
 .item .entry-badge.role-marker { color: var(--role-marker); background: var(--role-marker-bg); border-color: var(--role-marker-border); }
 .item .entry-badge.role-dsh { color: var(--role-dsh); background: var(--role-dsh-bg); border-color: var(--role-dsh-border); }
+.item .entry-badge.role-tool { color: var(--role-tool); background: var(--role-tool-bg); border-color: var(--role-tool-border); }
 .item-reorder { display: flex; gap: 1px; flex: none; opacity: 0.3; transition: opacity .12s; }
 .item:hover .item-reorder, .item:focus-within .item-reorder, .item.active .item-reorder { opacity: 1; }
 .item-move { padding: 2px 5px; font-size: 11px; border-color: transparent; background: transparent; color: var(--text-muted); border-radius: 5px; }

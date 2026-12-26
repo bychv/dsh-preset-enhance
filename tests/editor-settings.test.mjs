@@ -392,6 +392,7 @@ test('prompt workspace exposes filter chips, drag handles, metadata badges, page
   assert.match(css, /@media\s*\(hover:\s*none\)/);
   assert.match(css, /\.item-drag-handle/);
   assert.match(css, /\.item\.is-dragging/);
+  assert.match(css, /\.entry-badge\.role-tool/);
 
   const nodes = new Map();
   const makeNode = () => {
@@ -434,6 +435,7 @@ test('prompt workspace exposes filter chips, drag handles, metadata badges, page
       { identifier: 'chatHistory', name: 'Chat History', marker: true, role: 'user' },
       { identifier: 'p1', name: 'Enabled Depth', role: 'system', content: 'alpha', injection_position: 1, injection_depth: 2, contextFiles: [{ name: 'a.txt', mediaType: 'text/plain', size: 1 }] },
       { identifier: 'p2', name: 'Disabled Normal', role: 'user', content: 'beta', injection_position: 0 },
+      { identifier: 'p3', name: 'Tool Call Entry', role: 'tool', content: '', injection_position: 0 },
     ],
     prompt_order: [{
       character_id: 100001,
@@ -441,12 +443,13 @@ test('prompt workspace exposes filter chips, drag handles, metadata badges, page
         { identifier: 'chatHistory', enabled: true },
         { identifier: 'p1', enabled: true },
         { identifier: 'p2', enabled: false },
+        { identifier: 'p3', enabled: true },
       ],
     }],
   });
 
-  // Pinned DSH + 3 ordered items => 3/4 enabled.
-  assert.equal(get('used-count').textContent, '3/4 启用');
+  // Pinned DSH + 4 ordered items => 4/5 enabled.
+  assert.equal(get('used-count').textContent, '4/5 启用');
   const renderedRows = get('used-prompts').children;
   assert.equal(renderedRows[0].dataset.fixed, '1');
   assert.equal(renderedRows[2].dataset.movable, '1');
@@ -454,6 +457,10 @@ test('prompt workspace exposes filter chips, drag handles, metadata badges, page
   const p1Entry = renderedRows[2].children.find(n => n.className === 'entry');
   assert.ok(p1Entry.children.some(n => n.textContent === '@D2'), 'depth badge shown');
   assert.ok(p1Entry.children.some(n => n.textContent === '📎1'), 'context file count badge shown');
+  const p3Entry = renderedRows[4].children.find(n => n.className === 'entry');
+  const p3Badge = p3Entry.children.find(n => String(n.className).includes('entry-badge'));
+  assert.equal(p3Badge.textContent, 'TOOL');
+  assert.equal(p3Badge.className, 'entry-badge role-tool');
 
   // Filter chips narrow used list accurately.
   get('prompt-filter-chips').onclick({ target: { closest: () => ({ dataset: { promptFilter: 'depth' } }) } });
@@ -463,7 +470,7 @@ test('prompt workspace exposes filter chips, drag handles, metadata badges, page
   assert.equal(get('used-prompts').children.length, 1);
   assert.equal(get('used-prompts').children[0].dataset.promptId, 'p2');
   get('prompt-filter-chips').onclick({ target: { closest: () => ({ dataset: { promptFilter: 'all' } }) } });
-  assert.equal(get('used-prompts').children.length, 4);
+  assert.equal(get('used-prompts').children.length, 5);
 
   // Mobile narrow-pane switch updates dataset and entry selection opens editor.
   get('prompt-view-editor').onclick();
@@ -474,10 +481,12 @@ test('prompt workspace exposes filter chips, drag handles, metadata badges, page
   assert.equal(get('prompt-workspace').dataset.narrowPane, 'editor');
 
   // Prev / next pager steps through order list.
-  assert.equal(get('prompt-nav-pos').textContent, '顺序表 3 / 4');
+  assert.equal(get('prompt-nav-pos').textContent, '顺序表 3 / 5');
   get('prompt-next').onclick();
-  assert.equal(get('prompt-nav-pos').textContent, '顺序表 4 / 4');
+  assert.equal(get('prompt-nav-pos').textContent, '顺序表 4 / 5');
+  get('prompt-next').onclick();
+  assert.equal(get('prompt-nav-pos').textContent, '顺序表 5 / 5');
   assert.equal(get('prompt-next').disabled, true);
   get('prompt-prev').onclick();
-  assert.equal(get('prompt-nav-pos').textContent, '顺序表 3 / 4');
+  assert.equal(get('prompt-nav-pos').textContent, '顺序表 4 / 5');
 });

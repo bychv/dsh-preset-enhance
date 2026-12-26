@@ -1998,6 +1998,7 @@ function promptRoleBadge(prompt, fixed) {
   if (fixed) return ['DSH', 'dsh'];
   if (prompt.marker) return ['标记', 'marker'];
   const role = prompt.role === 'model' ? 'assistant' : prompt.role ?? 'system';
+  if (role === 'tool') return ['TOOL', 'tool'];
   return [role === 'user' ? 'USR' : role === 'assistant' ? 'AST' : 'SYS', role];
 }
 function renderPromptItem(prompt, item, used, parent) {
