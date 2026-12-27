@@ -18,6 +18,35 @@ let preset = blank();
 let draftBaseVersion = null;
 let displayAvailable = false;
 let pluginTemplatePanel = null;
+let promptListFilter = 'all';
+let promptNarrowPane = 'list';
+let promptOrderDrag = null;
+let disposePromptOrderDrag = null;
+function bindPromptOrderDrag() {
+  const list = $('used-prompts');
+  if (!list || disposePromptOrderDrag || !promptOrderDrag?.attachPromptOrderDrag) return;
+  disposePromptOrderDrag = promptOrderDrag.attachPromptOrderDrag({
+    list,
+    getOrder: () => order(),
+    onCommit: () => {
+      markDirty();
+      renderList();
+      renderEditorNav();
+      status('已调整条目顺序');
+    },
+    onFocusHandle: identifier => {
+      const rows = Array.from(list.children ?? []);
+      const row = rows.find(node => node.dataset?.promptId === identifier);
+      const handle = row?.querySelector?.('.item-drag-handle');
+      handle?.focus?.();
+    },
+  });
+}
+try {
+  import('./prompt-order-drag.js')
+    .then(mod => { promptOrderDrag = mod; bindPromptOrderDrag(); })
+    .catch(() => { /* Drag sorting is optional if an older host process lacks the static route. */ });
+} catch { /* Classic VM test harnesses without dynamic import remain unaffected. */ }
 let requestPreview = null, previewController = null, previewGeneration = 0;
 const isLinkedTemplate = id => globalThis.PresetPluginTemplates?.linked(preset, id) === true;
 const isDynamicPrefill = id => id === 'dshDynamicPrefill';
@@ -45,6 +74,7 @@ const originPresetConfigs = {
     modeKey: 'subagentPresetMode',
     idKey: 'subagentPresetId',
     sinceKey: 'subagentPresetSince',
+    inheritLabel: '继承父会话预设与开关',
     dirtyLabel: 'Subagent 预设尚未保存',
     savedLabel: 'Subagent 预设已保存，仅影响之后新拉起的 Subagent',
   },
@@ -55,6 +85,7 @@ const originPresetConfigs = {
     modeKey: 'sidePresetMode',
     idKey: 'sidePresetId',
     sinceKey: 'sidePresetSince',
+    inheritLabel: '跟随模式默认',
     dirtyLabel: '/side 预设尚未保存',
     savedLabel: '/side 预设已保存，仅影响之后新创建的 /side 对话',
   },
@@ -226,6 +257,7 @@ function loadDraft(id) {
   $('order').value = String(binding.presetId === id && binding.characterId != null ? binding.characterId :
     preset.prompt_order.find(group => String(group.character_id) === '100001')?.character_id ?? preset.prompt_order[0].character_id);
   $('prefill').value = preset.assistant_prefill ?? '';
+  $('user-prefix').value = preset.dsh_user_prefix ?? '';
   $('prefix-to-reasoning').checked = preset.dsh_prefill_target !== 'content';
   renderRequestSettings();
   renderSPresetTools(preset);
@@ -514,17 +546,18 @@ function renderAutoModes() {
   $('auto-mode-list').replaceChildren();
   for (const mode of state.agentModes ?? []) {
     const label = document.createElement('label');
-    label.className = `check-entry ${mode.id === 'st-preset' ? 'locked' : ''}`;
+    const locked = mode.id === 'st-preset' || mode.id === 'st-preset-ptc';
+    label.className = `check-entry ${locked ? 'locked' : ''}`;
     const input = document.createElement('input');
     input.type = 'checkbox';
     input.dataset.mode = mode.id;
-    input.checked = mode.id === 'st-preset' || state.autoEnableModes?.includes(mode.id);
-    input.disabled = mode.id === 'st-preset' || !!mode.broken;
+    input.checked = locked || state.autoEnableModes?.includes(mode.id);
+    input.disabled = locked || !!mode.broken;
     input.onchange = markAutoModesDirty;
     const text = document.createElement('span');
     text.textContent = mode.name;
     const small = document.createElement('small');
-    small.textContent = mode.broken ? `不可用：${mode.broken}` : mode.id === 'st-preset' ? '专用模式，始终自动注入' : mode.id;
+    small.textContent = mode.broken ? `不可用：${mode.broken}` : locked ? '专用模式，自动启用预设' : mode.id;
     text.append(small);
     label.append(input, text);
     $('auto-mode-list').append(label);
@@ -570,7 +603,7 @@ function renderOriginPreset(kind) {
   if (!select) return;
   const presetOptions = (state.presets ?? []).map(record => new Option(record.name, `preset:${record.id}`));
   select.replaceChildren(
-    new Option('跟随父/模式默认', 'inherit'),
+    new Option(cfg.inheritLabel, 'inherit'),
     new Option('不启用预设注入', 'disabled'),
     ...presetOptions,
   );
@@ -1835,8 +1868,68 @@ function renderPackageToolsPreview(result, title) {
   }
 }
 
+function setPromptNarrowPane(pane) {
+  promptNarrowPane = pane === 'editor' ? 'editor' : 'list';
+  const workspace = $('prompt-workspace');
+  if (workspace?.dataset) workspace.dataset.narrowPane = promptNarrowPane;
+  $('prompt-view-list')?.setAttribute?.('aria-selected', String(promptNarrowPane === 'list'));
+  $('prompt-view-editor')?.setAttribute?.('aria-selected', String(promptNarrowPane === 'editor'));
+  $('prompt-view-list')?.classList?.toggle?.('active', promptNarrowPane === 'list');
+  $('prompt-view-editor')?.classList?.toggle?.('active', promptNarrowPane === 'editor');
+}
+function promptNavInfo() {
+  const listed = new Set(order().map(item => item.identifier));
+  const usedIds = [
+    DSH_SYSTEM_PROMPT_TEMPLATE_ID,
+    ...order().map(item => item.identifier).filter(id => preset.prompts.some(prompt => prompt.identifier === id)),
+  ];
+  const unusedIds = [...preset.prompts, ...(pluginTemplatePanel?.unusedMarkers(preset) ?? [])]
+    .filter(prompt => prompt.identifier !== DSH_SYSTEM_PROMPT_TEMPLATE_ID && !listed.has(prompt.identifier))
+    .map(prompt => prompt.identifier);
+  const usedIndex = usedIds.indexOf(selectedPrompt);
+  if (usedIndex >= 0) return { label: '顺序表', ids: usedIds, index: usedIndex };
+  const unusedIndex = unusedIds.indexOf(selectedPrompt);
+  if (unusedIndex >= 0) return { label: '闲置条目', ids: unusedIds, index: unusedIndex };
+  return { label: '', ids: [], index: -1 };
+}
+function renderEditorNav() {
+  const prompt = current();
+  const mobileCurrent = $('prompt-mobile-current');
+  if (mobileCurrent) mobileCurrent.textContent = prompt ? (prompt.name ?? prompt.identifier) : '未选择';
+  const info = promptNavInfo();
+  const pos = $('prompt-nav-pos');
+  if (pos) pos.textContent = info.index >= 0 ? `${info.label} ${info.index + 1} / ${info.ids.length}` : '';
+  const prevBtn = $('prompt-prev'), nextBtn = $('prompt-next');
+  if (prevBtn) prevBtn.disabled = info.index <= 0;
+  if (nextBtn) nextBtn.disabled = info.index < 0 || info.index >= info.ids.length - 1;
+  const fixed = isDshSystemPromptTemplate(prompt);
+  const item = prompt ? order().find(entry => entry.identifier === prompt.identifier) : null;
+  const used = fixed || !!item;
+  const orderIndex = !fixed && item ? order().findIndex(entry => entry.identifier === prompt.identifier) : -1;
+  if ($('up')) $('up').disabled = fixed || !used || orderIndex <= 0;
+  if ($('down')) $('down').disabled = fixed || !used || orderIndex < 0 || orderIndex >= order().length - 1;
+}
+function stepSelectedPrompt(delta) {
+  const info = promptNavInfo();
+  const targetIndex = info.index + delta;
+  if (info.index < 0 || targetIndex < 0 || targetIndex >= info.ids.length) return;
+  selectedPrompt = info.ids[targetIndex];
+  renderList();
+  renderEditor();
+  const active = $('used-prompts')?.querySelector?.('.item.active')
+    ?? $('unused-prompts')?.querySelector?.('.item.active');
+  active?.scrollIntoView?.({ block: 'nearest' });
+}
+function matchesPromptFilter(prompt, item, used, term) {
+  if (!`${prompt.name ?? ''} ${prompt.identifier} ${prompt.content ?? ''}`.toLowerCase().includes(term)) return false;
+  if (promptListFilter === 'enabled') return used && !!item?.enabled;
+  if (promptListFilter === 'disabled') return used && !item?.enabled;
+  if (promptListFilter === 'depth') return Number(prompt.injection_position) === 1;
+  return true;
+}
 function renderList() {
-  const term = $('search').value.toLowerCase();
+  bindPromptOrderDrag();
+  const term = String($('search')?.value ?? '').toLowerCase();
   const listed = new Set(order().map(item => item.identifier));
   const used = [{
     item: { identifier: DSH_SYSTEM_PROMPT_TEMPLATE_ID, enabled: preset.dsh_system_prompt_enabled !== false },
@@ -1848,33 +1941,90 @@ function renderList() {
   const unused = [...preset.prompts, ...(pluginTemplatePanel?.unusedMarkers(preset) ?? [])]
     .filter(prompt => prompt.identifier !== DSH_SYSTEM_PROMPT_TEMPLATE_ID && !listed.has(prompt.identifier))
     .map(prompt => ({ prompt }));
-  $('used-count').textContent = `${used.length} 项`;
-  $('unused-count').textContent = `${unused.length} 项`;
-  $('used-prompts').replaceChildren();
-  $('unused-prompts').replaceChildren();
-  for (const entry of used) renderPromptItem(entry.prompt, entry.item, true, term, $('used-prompts'));
-  for (const entry of unused) renderPromptItem(entry.prompt, null, false, term, $('unused-prompts'));
+  const usedList = $('used-prompts'), unusedList = $('unused-prompts');
+  const prevUsedScroll = usedList && typeof usedList.scrollTop === 'number' ? usedList.scrollTop : null;
+  const prevUnusedScroll = unusedList && typeof unusedList.scrollTop === 'number' ? unusedList.scrollTop : null;
+  const usedEnabled = used.filter(entry => entry.item.enabled).length;
+  const isFiltered = promptListFilter !== 'all' || term.length > 0;
+  let shownUsed = 0, shownUnused = 0;
+  usedList.replaceChildren();
+  unusedList.replaceChildren();
+  for (const entry of used) {
+    if (matchesPromptFilter(entry.prompt, entry.item, true, term)) {
+      renderPromptItem(entry.prompt, entry.item, true, usedList);
+      shownUsed++;
+    }
+  }
+  for (const entry of unused) {
+    if (matchesPromptFilter(entry.prompt, null, false, term)) {
+      renderPromptItem(entry.prompt, null, false, unusedList);
+      shownUnused++;
+    }
+  }
+  $('used-count').textContent = isFiltered ? `${shownUsed} 匹配 · ${usedEnabled}/${used.length} 启用` : `${usedEnabled}/${used.length} 启用`;
+  $('unused-count').textContent = isFiltered ? `${shownUnused}/${unused.length} 项` : `${unused.length} 项`;
+  if ($('prompt-mobile-count')) $('prompt-mobile-count').textContent = `(${usedEnabled}/${used.length})`;
+  if (isFiltered && !shownUsed) {
+    const empty = document.createElement('p');
+    empty.className = 'prompt-list-empty';
+    empty.textContent = '顺序表中没有匹配条目。';
+    usedList.append(empty);
+  }
+  if (isFiltered && !shownUnused) {
+    const empty = document.createElement('p');
+    empty.className = 'prompt-list-empty';
+    empty.textContent = '闲置条目中没有匹配项。';
+    unusedList.append(empty);
+  }
+  if (prevUsedScroll !== null) usedList.scrollTop = prevUsedScroll;
+  if (prevUnusedScroll !== null) unusedList.scrollTop = prevUnusedScroll;
+  renderEditorNav();
 }
 function moveOrderEntry(identifier, delta) {
   const items = order();
-  const index = items.findIndex(entry => entry.identifier === identifier);
-  const target = index + delta;
-  if (index < 0 || target < 0 || target >= items.length) return;
-  [items[index], items[target]] = [items[target], items[index]];
+  if (promptOrderDrag?.movePromptOrderByDelta) {
+    if (!promptOrderDrag.movePromptOrderByDelta(items, identifier, delta)) return;
+  } else {
+    const index = items.findIndex(entry => entry.identifier === identifier);
+    const target = index + delta;
+    if (index < 0 || target < 0 || target >= items.length) return;
+    [items[index], items[target]] = [items[target], items[index]];
+  }
   markDirty();
   renderList();
+  renderEditorNav();
 }
 function promptRoleBadge(prompt, fixed) {
   if (fixed) return ['DSH', 'dsh'];
   if (prompt.marker) return ['标记', 'marker'];
   const role = prompt.role === 'model' ? 'assistant' : prompt.role ?? 'system';
+  if (role === 'tool') return ['TOOL', 'tool'];
   return [role === 'user' ? 'USR' : role === 'assistant' ? 'AST' : 'SYS', role];
 }
-function renderPromptItem(prompt, item, used, term, parent) {
-  if (!`${prompt.name ?? ''} ${prompt.identifier} ${prompt.content ?? ''}`.toLowerCase().includes(term)) return;
+function renderPromptItem(prompt, item, used, parent) {
   const div = document.createElement('div');
-  div.className = `item ${used ? item.enabled ? '' : 'off' : 'unused'} ${selectedPrompt === prompt.identifier ? 'active' : ''}`;
   const fixed = isDshSystemPromptTemplate(prompt);
+  div.className = `item ${used ? item.enabled ? '' : 'off' : 'unused'} ${selectedPrompt === prompt.identifier ? 'active' : ''}`;
+  if (div.dataset) {
+    div.dataset.promptId = prompt.identifier;
+    if (fixed) div.dataset.fixed = '1';
+    else if (used) div.dataset.movable = '1';
+  }
+  if (fixed) {
+    const pin = document.createElement('span');
+    pin.className = 'item-pin';
+    pin.title = '固定置顶，不参与拖动排序';
+    pin.setAttribute('aria-hidden', 'true');
+    div.append(pin);
+  } else if (used) {
+    const handle = document.createElement('button');
+    handle.type = 'button';
+    handle.className = 'item-drag-handle';
+    handle.textContent = '⠿';
+    handle.title = '拖动排序（键盘方向键上/下移动，Home/End 到首尾）';
+    handle.setAttribute('aria-label', `拖动排序 ${prompt.name ?? prompt.identifier}`);
+    div.append(handle);
+  }
   if (used) {
     const toggle = document.createElement('input');
     toggle.type = 'checkbox';
@@ -1895,14 +2045,31 @@ function renderPromptItem(prompt, item, used, term, parent) {
   nameSpan.className = 'entry-name';
   nameSpan.textContent = prompt.name ?? prompt.identifier;
   nameSpan.title = prompt.name ?? prompt.identifier;
+  button.append(nameSpan);
+  if (!fixed && Number(prompt.injection_position) === 1) {
+    const depthBadge = document.createElement('span');
+    depthBadge.className = 'entry-meta is-depth';
+    depthBadge.textContent = `@D${prompt.injection_depth ?? 4}`;
+    depthBadge.title = `按深度 ${prompt.injection_depth ?? 4} 插入`;
+    button.append(depthBadge);
+  }
+  const files = !fixed ? contextFileList(prompt) : [];
+  if (files.length) {
+    const fileBadge = document.createElement('span');
+    fileBadge.className = 'entry-meta is-files';
+    fileBadge.textContent = `📎${files.length}`;
+    fileBadge.title = `包含 ${files.length} 个上下文文件`;
+    button.append(fileBadge);
+  }
   const [badgeLabel, badgeRole] = promptRoleBadge(prompt, fixed);
   const badge = document.createElement('span');
   badge.className = `entry-badge role-${badgeRole}`;
   badge.textContent = badgeLabel;
-  button.append(nameSpan, badge);
+  button.append(badge);
   button.disabled = !fixed && !preset.prompts.some(entry => entry.identifier === prompt.identifier);
   button.onclick = () => {
     selectedPrompt = prompt.identifier;
+    setPromptNarrowPane('editor');
     renderList();
     renderEditor();
   };
@@ -1987,6 +2154,124 @@ function syncPositionFields(fixed, dynamicPrefill) {
   $('priority').disabled = disabled;
   $('depth-fields')?.classList?.toggle?.('is-inactive', disabled);
 }
+/**
+ * Thinking that precedes this entry's message. It reaches the wire as DeepSeek's
+ * `reasoning_content`, so only the roles that can carry it expose the field.
+ */
+const REASONING_ROLES = ['assistant', 'model', 'tool'];
+
+function renderReasoningField(prompt) {
+  const field = $('reasoning-field');
+  if (!field) return;
+  const allowed = REASONING_ROLES.includes(prompt?.role ?? '');
+  field.hidden = !allowed;
+  if (!allowed) return;
+  $('reasoning').value = prompt.reasoning ?? '';
+  $('reasoning-counter').textContent = $('reasoning').value.length + ' 字符';
+}
+
+/**
+ * A tool entry fabricates one call and answers it. The id is never typed by the user: the compiler
+ * mints it and `tool_call_id: 'self'` pairs the entry's text with it.
+ */
+/**
+ * A tool entry fabricates one assistant turn carrying N calls, each answering with its own text.
+ * The id is never typed by the user: the compiler mints it and tool_call_id self pairs it.
+ */
+function renderToolCallField(prompt) {
+  const field = $('tool-call-field');
+  if (!field) return;
+  const isTool = prompt?.role === 'tool';
+  field.hidden = !isTool;
+  renderReasoningField(prompt);
+  if (!isTool) return;
+  $('call-text').value = prompt.call_text ?? '';
+  $('tool-call-fallback').value = prompt.content ?? '';
+  renderToolCallRows(prompt);
+}
+function renderToolCallRows(prompt) {
+  const list = $('tool-call-list');
+  if (!list) return;
+  list.replaceChildren();
+  const calls = Array.isArray(prompt.tool_calls) ? prompt.tool_calls : [];
+  const results = Array.isArray(prompt.tool_results) ? prompt.tool_results : [];
+  calls.forEach((call, index) => {
+    const row = document.createElement('div');
+    row.className = 'tool-call-row';
+    const name = document.createElement('input');
+    name.value = typeof call?.name === 'string' ? call.name : '';
+    name.placeholder = '工具名，例如 get_weather';
+    name.spellcheck = false;
+    const args = document.createElement('textarea');
+    args.rows = 2;
+    args.spellcheck = false;
+    args.placeholder = '参数 JSON';
+    const raw = call?.arguments;
+    args.value = raw === undefined ? '' : typeof raw === 'string' ? raw : JSON.stringify(raw);
+    const result = document.createElement('textarea');
+    result.rows = 2;
+    result.spellcheck = false;
+    result.placeholder = '该调用的结果正文（留空则用后备结果）';
+    result.value = typeof results[index] === 'string' ? results[index] : '';
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'danger';
+    remove.textContent = '删除';
+    const sync = () => {
+      const live = current();
+      if (!live || live.role !== 'tool') return;
+      writeToolCalls(live);
+      markDirty();
+    };
+    name.oninput = sync;
+    args.oninput = sync;
+    result.oninput = sync;
+    remove.onclick = () => {
+      const live = current();
+      if (!live) return;
+      const nextCalls = (live.tool_calls ?? []).filter((_, at) => at !== index);
+      const nextResults = (live.tool_results ?? []).filter((_, at) => at !== index);
+      live.tool_calls = nextCalls;
+      if (nextResults.length) live.tool_results = nextResults; else delete live.tool_results;
+      markDirty();
+      renderToolCallRows(live);
+    };
+    row.append(name, args, result, remove);
+    list.append(row);
+  });
+}
+/** Read the editor rows back into the entry; empty tool names are dropped, not kept as blanks. */
+function writeToolCalls(prompt) {
+  if (prompt.role !== 'tool') { delete prompt.tool_calls; delete prompt.tool_results; delete prompt.tool_call_id; delete prompt.call_text; return; }
+  const rows = [...document.querySelectorAll('#tool-call-list .tool-call-row')];
+  const calls = [];
+  const results = [];
+  let anyResult = false;
+  for (const [index, row] of Array.from(rows).entries()) {
+    const fields = row.querySelectorAll('input, textarea');
+    const toolName = fields[0].value.trim();
+    if (!toolName) continue;
+    const rawArgs = fields[1].value.trim();
+    let parsed = '{}';
+    if (rawArgs) { try { parsed = JSON.stringify(JSON.parse(rawArgs)); } catch { parsed = rawArgs; } }
+    calls.push({ ...prompt.tool_calls?.[index], name: toolName, arguments: parsed });
+    const text = fields[2].value;
+    results.push(text);
+    if (text.trim()) anyResult = true;
+  }
+  if (calls.length === 0) { delete prompt.tool_calls; delete prompt.tool_results; }
+  else {
+    prompt.tool_calls = calls;
+    if (anyResult) prompt.tool_results = results; else delete prompt.tool_results;
+  }
+  prompt.tool_call_id = 'self';
+  const callText = $('call-text').value;
+  if (callText.trim()) prompt.call_text = callText; else delete prompt.call_text;
+  // Clearing the fallback must clear the field, not silently keep the previous text.
+  const fallback = $('tool-call-fallback').value;
+  if (fallback.trim()) prompt.content = fallback;
+  else delete prompt.content;
+}
 function renderEditor() {
   pluginTemplatePanel?.render();
   const prompt = current();
@@ -1998,6 +2283,7 @@ function renderEditor() {
   const used = fixed || !!item;
   $('prompt-name').value = prompt.name ?? '';
   $('role').value = prompt.role ?? 'system';
+  renderToolCallField(prompt);
   $('position').value = prompt.injection_position ?? 0;
   $('depth').value = prompt.injection_depth ?? 4;
   $('priority').value = prompt.injection_order ?? 100;
@@ -2021,8 +2307,7 @@ function renderEditor() {
   $('role').disabled = fixed || dynamicPrefill || isLinkedTemplate(prompt.identifier);
   $('prompt-enabled').checked = fixed ? preset.dsh_system_prompt_enabled !== false : item?.enabled ?? false;
   $('prompt-enabled').disabled = !used;
-  $('up').disabled = fixed || !used;
-  $('down').disabled = fixed || !used;
+  renderEditorNav();
   if ($('prompt-duplicate')) $('prompt-duplicate').disabled = fixed || !!prompt.marker || chatHistory || isLinkedTemplate(prompt.identifier);
   if ($('prompt-delete')) $('prompt-delete').disabled = fixed || !!prompt.marker || chatHistory;
   $('marker-note').textContent = fixed ?
@@ -2080,6 +2365,21 @@ function formatFileSize(bytes) {
   if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KiB';
   return (bytes / 1024 / 1024).toFixed(2) + ' MiB';
 }
+/**
+ * Non-fatal pre-check: the request path rejects an image on a model that declares no image input,
+ * so the editor says so up front. It never blocks the draft — the model can change later.
+ */
+function renderContextModelWarning() {
+  const node = $('ctx-model-warning');
+  if (!node) return;
+  const support = state?.imageSupport;
+  const blocked = support && support.supportsImages === false;
+  node.hidden = !blocked;
+  node.textContent = blocked
+    ? '当前模型 ' + (support.model ?? '') + ' 未声明图片输入：发送带图的请求会被宿主拒绝（MODEL_DOES_NOT_SUPPORT_IMAGES），可切换模型或移除图片。'
+    : '';
+}
+
 function contextFileHint(text = '', kind = '') {
   const hint = $('ctx-file-hint');
   if (!hint) return;
@@ -2156,6 +2456,7 @@ function renderContextFileField(prompt) {
   field.hidden = !prompt || isDshSystemPromptTemplate(prompt);
   if (field.hidden) { preview.replaceChildren(); return; }
   contextFileHint('');
+  renderContextModelWarning();
   preview.replaceChildren();
   preview.hidden = false;
   const files = contextFileList(prompt);
@@ -2307,9 +2608,13 @@ async function attachContextFiles(files) {
   markDirty();
   renderContextFileField(live);
   const trouble = skipped.concat(failed);
+  // A text-only model is a warning, not a refusal: the draft keeps the attachment.
+  const imagesAdded = written.some(entry => entry.kind === 'image');
+  const textOnly = imagesAdded && state?.imageSupport?.supportsImages === false;
+  const note = textOnly && !trouble.length ? ' · 注意：当前模型不支持图片，发送时会被拒绝' : '';
   contextFileHint('已附加 ' + written.length + ' 项 · 合计 ' + contextFileBudgetText(contextFileTotalBytes())
-    + (trouble.length ? ' · 跳过 ' + trouble.length + ' 项：' + trouble.join('；') : ''),
-    trouble.length ? 'warn' : 'ok');
+    + (trouble.length ? ' · 跳过 ' + trouble.length + ' 项：' + trouble.join('；') : '') + note,
+    trouble.length || textOnly ? 'warn' : 'ok');
 }
 function contextPasteFiles(event) {
   const clipboard = event.clipboardData ?? null;
@@ -2377,6 +2682,30 @@ const isFileDrag = event => Array.from(event.dataTransfer?.types ?? []).includes
 document.addEventListener('dragover', event => { if (isFileDrag(event)) event.preventDefault(); });
 document.addEventListener('drop', event => { if (isFileDrag(event)) event.preventDefault(); });
 
+$('reasoning').oninput = () => {
+  const prompt = current();
+  if (!prompt) return;
+  const value = $('reasoning').value;
+  if (value.trim()) prompt.reasoning = value;
+  else delete prompt.reasoning;
+  $('reasoning-counter').textContent = value.length + ' 字符';
+  markDirty();
+};
+$('tool-call-add').onclick = () => {
+  const prompt = current();
+  if (!prompt || prompt.role !== 'tool') return;
+  prompt.tool_calls = [...(prompt.tool_calls ?? []), { name: '', arguments: '{}' }];
+  markDirty();
+  renderToolCallRows(prompt);
+};
+for (const id of ['call-text', 'tool-call-fallback']) {
+  $(id).oninput = () => {
+    const prompt = current();
+    if (!prompt || prompt.role !== 'tool') return;
+    writeToolCalls(prompt);
+    markDirty();
+  };
+}
 for (const [id, key, numeric] of [
   ['prompt-name', 'name'], ['role', 'role'], ['position', 'injection_position', true],
   ['depth', 'injection_depth', true], ['priority', 'injection_order', true], ['content', 'content'],
@@ -2396,6 +2725,19 @@ for (const [id, key, numeric] of [
     current()[key] = numeric ? Number($(id).value) : $(id).value;
     if (id === 'position') syncPositionFields(false, isDynamicPrefill(selectedPrompt));
     if (id === 'content') updateContentCounter($(id).value);
+    if (id === 'role') {
+      // Switching into `tool` seeds the pairing fields; switching out drops them.
+      const edited = current();
+      if (edited.role === 'tool' && !Array.isArray(edited.tool_calls)) { edited.tool_calls = []; edited.tool_call_id = 'self'; }
+      else if (edited.role !== 'tool') { delete edited.tool_calls; delete edited.tool_results; delete edited.tool_call_id; delete edited.call_text; }
+      // The reasoning field is hidden for roles that cannot carry it, so a stale value would fail
+      // validation on a field the user can no longer see. Drop it and say so.
+      if (!REASONING_ROLES.includes(edited.role ?? '') && edited.reasoning !== undefined) {
+        delete edited.reasoning;
+        contextFileHint('已清除思考内容：' + (edited.role ?? 'system') + ' 角色不能承载 reasoning', 'warn');
+      }
+      renderToolCallField(edited);
+    }
     markDirty();
     if (id === 'prompt-name' || id === 'role') renderList();
   };
@@ -2444,7 +2786,8 @@ function renderDshTemplateMacros() {
   box.append(variables);
   for (const section of info?.sections ?? []) {
     const details = document.createElement('details'), summary = document.createElement('summary'), text = document.createElement('pre');
-    summary.textContent = section.name + ' · ' + section.macro;
+    const orderLabel = typeof section.order === 'number' && Number.isFinite(section.order) ? ' · order ' + section.order : '';
+    summary.textContent = section.name + orderLabel + ' · ' + section.macro;
     text.textContent = section.text;
     const expand = document.createElement('button'); expand.type = 'button'; expand.textContent = '将此段落展开为可编辑正文';
     expand.hidden = !Object.hasOwn(preset.dsh_system_prompt_templates ?? {}, dshTemplateEditMode);
@@ -2479,6 +2822,12 @@ $('order').onchange = () => {
 };
 $('search').oninput = renderList;
 $('name').oninput = markDirty;
+$('user-prefix').oninput = () => {
+  const value = $('user-prefix').value;
+  if (value.trim()) preset.dsh_user_prefix = value;
+  else delete preset.dsh_user_prefix;
+  markDirty();
+};
 $('prefill').oninput = () => {
   preset.assistant_prefill = $('prefill').value;
   markDirty();
@@ -2632,6 +2981,38 @@ function showImportedExtractionNotice() {
 }
 
 for (const [id, delta] of [['up', -1], ['down', 1]]) $(id).onclick = () => moveOrderEntry(selectedPrompt, delta);
+if ($('prompt-prev')) $('prompt-prev').onclick = () => stepSelectedPrompt(-1);
+if ($('prompt-next')) $('prompt-next').onclick = () => stepSelectedPrompt(1);
+if ($('prompt-view-list')) $('prompt-view-list').onclick = () => setPromptNarrowPane('list');
+if ($('prompt-view-editor')) $('prompt-view-editor').onclick = () => setPromptNarrowPane('editor');
+if ($('prompt-back-list')) $('prompt-back-list').onclick = () => setPromptNarrowPane('list');
+if ($('prompt-filter-chips')) $('prompt-filter-chips').onclick = event => {
+  const button = event.target?.closest?.('[data-prompt-filter]');
+  if (!button) return;
+  promptListFilter = button.dataset.promptFilter || 'all';
+  for (const chip of document.querySelectorAll?.('#prompt-filter-chips [data-prompt-filter]') ?? []) {
+    chip.setAttribute?.('aria-pressed', String(chip.dataset?.promptFilter === promptListFilter));
+  }
+  renderList();
+};
+document.addEventListener?.('keydown', event => {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey || String(event.key).toLowerCase() !== 's') return;
+  event.preventDefault();
+  if (dirty && !$('save')?.disabled) $('save')?.onclick?.();
+});
+function syncWorkbenchHeaderHeight() {
+  const header = document.querySelector?.('.workbench-header');
+  const height = header?.getBoundingClientRect?.()?.height;
+  if (typeof height === 'number' && height > 0) {
+    document.documentElement?.style?.setProperty?.('--workbench-header-h', `${Math.ceil(height)}px`);
+  }
+}
+syncWorkbenchHeaderHeight();
+if (typeof ResizeObserver === 'function') {
+  const header = document.querySelector?.('.workbench-header');
+  if (header) new ResizeObserver(syncWorkbenchHeaderHeight).observe(header);
+}
+window.addEventListener?.('resize', syncWorkbenchHeaderHeight);
 if ($('prompt-duplicate')) $('prompt-duplicate').onclick = () => {
   const source = current();
   if (!source || isDshSystemPromptTemplate(source) || source.marker || source.identifier === 'chatHistory' || isLinkedTemplate(source.identifier)) return;
@@ -2642,6 +3023,7 @@ if ($('prompt-duplicate')) $('prompt-duplicate').onclick = () => {
   const index = items.findIndex(item => item.identifier === source.identifier);
   items.splice(index >= 0 ? index + 1 : items.length, 0, { identifier, enabled: index >= 0 ? items[index].enabled : true });
   selectedPrompt = identifier;
+  setPromptNarrowPane('editor');
   markDirty();
   renderList();
   renderEditor();
@@ -2680,6 +3062,7 @@ $('add').onclick = () => {
     identifier: selectedPrompt,
     enabled: true,
   });
+  setPromptNarrowPane('editor');
   markDirty();
   renderList();
   renderEditor();

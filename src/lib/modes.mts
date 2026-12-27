@@ -50,10 +50,44 @@
  * state, and is directly unit-testable with stubs.
  */
 
-import type { ToolSchemaRow } from '../host-types.mjs';
+import type { HostMessage, ToolSchemaRow } from '../host-types.mjs';
+import { TOOL_ENTRY_NAME } from './tool-presets.mjs';
 
 /** Id of the preset-enhance agent mode declared on 0.1.7. */
 export const PRESET_MODE_ID = 'st-preset';
+export const PRESET_PTC_MODE_ID = 'st-preset-ptc';
+export const AUTO_PRESET_MODE_IDS = [PRESET_MODE_ID, PRESET_PTC_MODE_ID] as const;
+
+export function isPresetMode(id: string): boolean {
+  return AUTO_PRESET_MODE_IDS.some(mode => mode === id);
+}
+
+const PTC_SECTIONS = ['tools:ptc-only', 'tools:sdk'];
+
+/** Carry only the host's current PTC instructions across exclusive preset injection. */
+export function withPtcPrompt(incoming: HostMessage[], messages: HostMessage[], tools: ToolSchemaRow[]): HostMessage[] {
+  if (!tools.some(tool => tool.name === TOOL_ENTRY_NAME)) return messages;
+  const active = new Map<string, string>();
+  for (const { source, content } of incoming) {
+    if (source?.kind !== 'system-prompt') continue;
+    if (source.reset || !source.sections) active.clear();
+    for (const section of source.sections ?? []) {
+      if (!PTC_SECTIONS.includes(section.name)) continue;
+      if (section.state === 'retired') {
+        active.delete(section.name);
+      } else {
+        const block = content?.[section.contentIndex];
+        if (block?.type === 'text' && typeof block.text === 'string') active.set(section.name, block.text);
+      }
+    }
+  }
+  const text = PTC_SECTIONS.map(section => active.get(section)).filter(Boolean).join('\n\n');
+  if (!text) return messages;
+  return [{
+    id: 'preset:ptc-sdk', role: 'system', content: [{ type: 'text', text }],
+    source: { kind: 'plugin', plugin: 'dsh-preset-enhance' },
+  }, ...messages];
+}
 /** Id of the host's standard mode declaration. */
 export const STANDARD_MODE_ID = 'standard';
 /** Loader row name that declares a preset definition. */
@@ -252,10 +286,11 @@ export function buildPresetModeDefinition(
 ): ModeDefinition {
   const plugins = standard.plugins.map(row => ({ ...row }));
   const personaIndex = plugins.findIndex(row => row.name === PERSONA_PLUGIN);
-  if (personaIndex < 0) throw new Error('standard 模式组成中找不到 persona 条目');
+  if (personaIndex < 0) throw new Error(`${standard.id} 模式组成中找不到 persona 条目`);
   plugins[personaIndex] = {
     ...plugins[personaIndex],
-    config: { prefix: '', complete: true, includeRuntimeContext: false },
+    // A complete persona would hide the ToolStep's PTC SDK sections before request injection.
+    config: { prefix: '', complete: options.id !== PRESET_PTC_MODE_ID, includeRuntimeContext: false },
   };
   const entryName = options.presetEntryName ?? PRESET_MODE_ENTRY_NAME;
   const hasEntry = plugins.some(row => row.id === PRESET_MODE_ENTRY_ID || row.name === entryName);

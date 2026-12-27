@@ -16,7 +16,9 @@ node tests/fixtures/protocol-server.mjs --demo
 node tests/fixtures/protocol-server.mjs
 ```
 
-具备本机沙盒环境时，`npm run test:mcp:candidate` 可在 **candidate 槽位**启动两个隔离的 stdio MCP 服务，检查发现、调用和分组；结束后关闭测试服务，不写入 candidate 配置。
+工具预设验证可运行 `node scripts/sandbox-verify.mjs runtime --slot <槽位>`。该命令用当前检出的插件接入槽位的真实宿主组件，核对请求工具列表和执行守卫。若要比对槽位中已经安装的插件，运行 `revision` 模式。
+
+双 MCP 验证可运行 `node scripts/sandbox-verify.mjs mcp --slot <槽位>`，用两个独立的 stdio 服务检查发现、调用和分组。服务在检查结束后关闭。
 
 ## 工作台资源加载检查
 

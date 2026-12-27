@@ -20,7 +20,7 @@ import type {
 export const LIBRARY_ENTRY_LIMIT = 500;
 const TITLE_LIMIT = 200;
 const CONTENT_LIMIT = 200_000;
-const ROLES = ['system', 'user', 'assistant'];
+const ROLES = ['system', 'user', 'assistant', 'model', 'tool'];
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);

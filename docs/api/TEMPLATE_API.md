@@ -133,6 +133,8 @@ templates.register(ctx, {
 | `history` | `history` 为编译前的完整历史，`latestUser` 按同样规则选取并引用其中的消息，可用于按原始深度修改历史 |
 | `conversation-text` | `conversationText` 为按时间顺序排列的纯正文，`userText` 也经过过滤 |
 
+所有输入模式的 `userText` 都跳过 DSH 的时间上下文和技能目录。纯图片是有效的最新用户消息，`userText` 为空。提供 `latestUser` 的输入模式仍能读取图片块。`history` 保留原始消息顺序，供深度索引使用。
+
 定义文本中的宏照常展开；槽位结果作为字面文本插入，不递归执行其中的宏。可用上下文类型为 `DynamicTemplateContextV1`，运行时注册类型为 `TemplateRuntimeV1`（外部模型调用由动态预填充提供者实现）。
 
 ### 执行调度、配置与持久化
@@ -144,7 +146,7 @@ templates.register(ctx, {
 ## 只读纯正文历史
 
 - 声明 `dynamic: { resolverId: 'read', input: 'conversation-text' }`，并通过 `templates.capabilities.conversationTextV1` 探测支持。解析器从 `input.conversationText` 读取按时间顺序排列的只读 `{ role, text }` 数组（实际请求含本次用户输入，草稿预览含预览输入；无正文返回空数组）。
-- 该投影仅保留用户与助手正文，过滤系统消息、工具调用及结果、附件、结构化推理和内联思考标签区段（工具调用所在消息即使夹带普通文本也跳过）；`userText` 同样使用过滤后的用户正文，`history` 与 `latestUser` 不提供原始消息。需按原始深度修改记录时请继续声明 `input: 'history'`。
+- 该投影仅保留用户与助手正文，过滤时间上下文、技能目录、系统消息、工具调用及结果、附件、结构化推理和内联思考标签区段（工具调用所在消息即使夹带普通文本也跳过）；`userText` 同样使用过滤后的用户正文，`history` 与 `latestUser` 不提供原始消息。需按原始深度修改记录时请继续声明 `input: 'history'`。
 
 ## 外部动态预填充
 

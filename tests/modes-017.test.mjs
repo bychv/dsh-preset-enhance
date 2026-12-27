@@ -5,6 +5,7 @@ import {
   PRESET_MODE_ENTRY_ID,
   PRESET_MODE_ENTRY_NAME,
   PRESET_MODE_ID,
+  PRESET_PTC_MODE_ID,
   buildPresetModeDefinition,
   createPresetModeController,
   findStandardModeDeclaration,
@@ -14,6 +15,7 @@ import {
   releaseModeScope,
   standardModeDeclaration,
   waitForStandardDeclaration,
+  withPtcPrompt,
 } from '../lib/modes.mjs';
 
 const persona = { id: 'persona', name: '@deepseek-ai/dsh-persona', config: { prefix: 'You are the {{model}} model.', suffix: 'cwd is {{cwd}}' } };
@@ -29,6 +31,44 @@ const hostOf = (overrides = {}) => ({
   agentPresets: { register: async () => async () => {}, acquireScope: async id => lease(id) },
   tools: { schemas: () => [] },
   ...overrides,
+});
+
+test('the PTC preset mode uses the host PTC composition without suppressing its SDK at assembly', async () => {
+  const ptcTool = { name: '@deepseek-ai/dsh-tool-registry-ptc', config: { outputLimit: 100 } };
+  const ptc = { id: 'ptc', plugins: [persona, toolRow, ptcTool] };
+  const host = hostOf({ loader: loaderOf(presetEntry(standardConfig), presetEntry(ptc, 'preset-ptc')) });
+  const controller = createPresetModeController(host, { standardId: 'ptc', id: PRESET_PTC_MODE_ID });
+  try {
+    const registered = await controller.register();
+    assert.equal(registered.definition.id, PRESET_PTC_MODE_ID);
+    assert.deepEqual(registered.definition.plugins[0].config, { prefix: '', complete: false, includeRuntimeContext: false });
+    assert.deepEqual(registered.definition.plugins[2], ptcTool);
+    assert.deepEqual(ptc.plugins[0], persona);
+  } finally {
+    await controller.dispose();
+  }
+});
+
+test('PTC prompt projection retains the current SDK and excludes other sections and retired tools', () => {
+  const system = (sections, reset = false) => ({
+    role: 'system',
+    content: sections.map(([, text]) => ({ type: 'text', text })),
+    source: { kind: 'system-prompt', reset, sections: sections.map(([name, text], contentIndex) =>
+      text === null ? { name, state: 'retired' } : { name, state: 'active', contentIndex }) },
+  });
+  const incoming = [
+    system([['tools:sdk', 'obsolete SDK']]),
+    system([['harness:identity', 'omit identity'], ['tools:ptc-only', 'call run_code'], ['tools:sdk', 'previous SDK']], true),
+    system([['tools:sdk', 'current SDK']]),
+  ];
+  const messages = [{ role: 'assistant', content: [{ type: 'text', text: 'prefix' }] }];
+  const tools = [{ name: 'run_code' }];
+  const outgoing = withPtcPrompt(incoming, messages, tools);
+  assert.equal(outgoing[0].content[0].text, 'call run_code\n\ncurrent SDK');
+  assert.equal(outgoing.at(-1), messages[0]);
+  assert.equal(withPtcPrompt([...incoming, system([['tools:sdk', null]])], messages, tools)[0].content[0].text, 'call run_code');
+  assert.equal(withPtcPrompt([...incoming, system([], true)], messages, tools), messages);
+  assert.equal(withPtcPrompt(incoming, messages, []), messages);
 });
 
 test('the capability probe separates the 0.1.7 declarative API from the 0.1.6 directory surface', () => {

@@ -46,12 +46,18 @@ const completion = { id: 'test', model: 'deepseek-chat', choices: [{ index: 0, m
   tool_calls: [{ id: 'a', type: 'function', function: { name: 'echo', arguments: '{"x":1}' } }, { id: 'b', type: 'function', function: { name: 'echo', arguments: '{"x":2}' } }] }, finish_reason: 'tool_calls' }],
   usage: { prompt_tokens: 5, completion_tokens: 8, total_tokens: 13 } };
 
-test('normal Chat and Messages requests override max_tokens and stream without changing tools or unrelated sessions', () => {
+test('Chat and Messages keep an adapter output cap below the preset limit and still override stream', () => {
   for (const path of ['chat/completions', 'messages']) {
     const body = { model: 'test', messages: [{ role: 'user', content: 'hi' }], tools, stream: true, stream_options: { include_usage: true }, max_tokens: 12 };
     const changed = rewriteDeepSeekPrefixFetch('https://example.test/v1/' + path, { headers, body: JSON.stringify(body) }, registry());
     const wire = JSON.parse(changed.init.body);
-    assert.equal(wire.stream, false); assert.equal(wire.max_tokens, 1000000); assert.equal(wire.stream_options, undefined); assert.deepEqual(wire.tools, tools);
+    assert.equal(wire.stream, false); assert.equal(wire.max_tokens, 12); assert.equal(wire.stream_options, undefined); assert.deepEqual(wire.tools, tools);
+    for (const [cap, expected] of [[undefined, 1000000], [2000000, 1000000]]) {
+      const rewritten = rewriteDeepSeekPrefixFetch('https://example.test/v1/' + path, {
+        headers, body: JSON.stringify({ ...body, max_tokens: cap }),
+      }, registry());
+      assert.equal(JSON.parse(rewritten.init.body).max_tokens, expected);
+    }
     assert.equal(changed.bufferedResponseProtocol, path === 'messages' ? 'messages' : 'chat-completions');
     const unrelated = rewriteDeepSeekPrefixFetch('https://example.test/v1/' + path, { headers: { 'x-deepseek-harness-session-id': 'other' }, body: JSON.stringify(body) }, registry());
     assert.equal(unrelated.init.body, JSON.stringify(body));

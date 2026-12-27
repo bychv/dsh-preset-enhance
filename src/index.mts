@@ -11,11 +11,12 @@ import { homedir } from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
 export { Config } from './lib/plugin-config.mjs';
 import { createChatModelCatalog } from './lib/chat-models.mjs';
-import { PresetStore } from './lib/store.mjs';
+import { fallbackPreset, repairOrderGroups, PresetStore } from './lib/store.mjs';
 import { CompilationCache, macroChanges, replayMacros } from './lib/session-compilation.mjs';
 import { createTemplateRegistry } from './lib/template-registry.mjs';
 import { resolveTemplateBindings, selectTemplate, templateCatalogWithFingerprints, templateBindings } from './lib/template-bindings.mjs';
 import { prepareDynamicTemplates } from './lib/dynamic-templates.mjs';
+import { conversationPreset } from './lib/conversation-preset.mjs';
 import { DYNAMIC_PREFILL_ID, trackPrefillTurns } from './lib/external-prefill.mjs';
 import type { DynamicBody } from './lib/template-bindings.mjs';
 import { RequestSnapshots, traceRequest, previewMessages, messageOrigins } from './lib/request-preview.mjs';
@@ -37,7 +38,8 @@ import { connectionSelection, selectConnection, sessionConnection, writeConnecti
 import type { ConnectionProtocol, ConnectionProtocolInfo } from './lib/connection.mjs';
 import { installToolRestrictions } from './lib/tool-restrictions.mjs';
 import { disposeRegexRunner, getRegexRunner } from './lib/regex-runner.mjs';
-import { createPresetModeController, modeCapability, readModeToolCatalog, readToolDefinitions, readToolSchemas } from './lib/modes.mjs';
+import { AUTO_PRESET_MODE_IDS, PRESET_MODE_ID, PRESET_PTC_MODE_ID, createPresetModeController, isPresetMode,
+  modeCapability, readModeToolCatalog, readToolDefinitions, readToolSchemas, withPtcPrompt } from './lib/modes.mjs';
 import {
   attributionHeaders, createDeepSeekChatAdapter, DEEPSEEK_CHAT_PROVIDER_ID, DeepSeekFileStore,
   deepSeekFilesIndexPath, resolveChatConnection, resolveRequestImageTarget,
@@ -67,7 +69,7 @@ import type {
 
 export const name = 'preset-enhance';
 export const inject = ['llm', 'sessions', 'webServer', 'commands', 'tools', 'agentPresets', 'agents'];
-export const AGENT_PRESET_ID = 'st-preset';
+export const AGENT_PRESET_ID = PRESET_MODE_ID;
 const BASE = '/preset-enhance';
 const DSH_SYSTEM_PROMPT = '@deepseek-ai/dsh-system-prompt';
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -196,6 +198,8 @@ function degradedPayload(reason: string): Record<string, unknown> {
 }
 
 export async function apply(ctx: PluginContext, config: PluginConfig = {}) {
+  const sessionPresets = createSessionPresetBindings(ctx.sessions);
+  const { autoBindingForSession, defaultRecordForSession, resolveSessionBinding } = sessionPresets;
   const home = process.env.DSH_HOME?.trim() || join(homedir(), '.dsh');
   const store = new PresetStore(resolve(config.dataFile ?? join(home, 'preset-enhance', 'state.json')));
   const presetRoot = resolve(config.agentPresetRoot ?? join(home, '.agent-presets'));
@@ -315,6 +319,21 @@ const chatConnection = () => {
     }
   }
 
+  if (!startupError && presetModeCapability.declarative && ctx.tools?.getAll && !ctx.tools.schemas) {
+    const ptc = createPresetModeController(ctx, {
+      standardId: 'ptc', id: PRESET_PTC_MODE_ID, name: '预设模式（PTC）', order: 5,
+      description: '自动加载预设，使用 PTC 工具集。',
+    });
+    if (ptc.standard()) {
+      try {
+        await ptc.register();
+        ctx.effect(() => () => ptc.dispose(), 'preset-enhance: PTC preset mode registration');
+      } catch (error) {
+        console.warn('preset-enhance: 无法注册预设模式（PTC）', error);
+      }
+    }
+  }
+
   let policySnapshot = toolPolicySnapshot();
   let deepseekSafetyCheck: DeepSeekSafetyCheckLevel = 'omit';
   let stripHarnessHeaders = false;
@@ -374,7 +393,7 @@ const chatConnection = () => {
   const commands = ctx.commands;
   if (commands?.register && !startupError) {
     const register = commands.register.bind(commands);
-    ctx.effect(() => register(presetCommand(store)), 'preset-enhance: /preset');
+    ctx.effect(() => register(presetCommand(store, sessionPresets)), 'preset-enhance: /preset');
   }
 
   async function* injectStream(options: StreamOptions, next: () => AsyncIterable<unknown>, onDispatch: () => void) {
@@ -399,16 +418,25 @@ const chatConnection = () => {
 
     const connectionInfo = sessionConnection(ctx, sessionId, options.provider);
     const modeId = sessionModeId(session);
-    const exclusive = modeId === AGENT_PRESET_ID;
+    const exclusive = isPresetMode(modeId);
     const incoming = options.messages ?? [];
+    const reply = spresetTools.takeReply(ctx.agents?.get(sessionId), incoming);
+    if (reply !== undefined) {
+      options.signal?.throwIfAborted();
+      onDispatch();
+      if (reply) {
+        yield { type: 'block-start', index: 0, blockType: 'text' };
+        yield { type: 'text-delta', index: 0, text: reply };
+        yield { type: 'block-end', index: 0, block: { type: 'text', text: reply } };
+      }
+      yield { type: 'finish', reason: { kind: 'stop' } };
+      return;
+    }
     const history = exclusive ? presetModeHistory(incoming) : incoming;
     const observed = catalogFromTools(options.tools);
     const initial = await store.snapshot();
     refreshPolicies(initial);
-    const explicit = ownGet(initial.bindings, sessionId);
     const effectiveBinding = (state: PresetState) => resolveSessionBinding(state, session, sessionId);
-    const wantsPreset = Boolean(effectiveBinding(initial)?.enabled);
-    const needsDisablePin = !explicit && sessionOriginPresetOverride(initial, session).kind === 'disabled';
     const catalogChanged = observed.length > 0 && !sameCatalog(initial.toolCatalogs[modeId] ?? [],
       editableToolCatalog([initial.toolCatalogs, { [modeId]: observed }])[modeId]);
     let compiled: CompiledPreset | null = null;
@@ -423,6 +451,7 @@ const chatConnection = () => {
         prefixToolCalls: state.prefixToolCalls, prefixNonOfficialRemoveTools: state.prefixNonOfficialRemoveTools, prefixOutputExtraction: state.prefixOutputExtraction, forcePrefill: state.forcePrefill });
     };
     const initialBinding = effectiveBinding(initial);
+    const needsPin = initialBinding !== undefined && !ownGet(initial.bindings, sessionId);
     const initialRecord = initial.presets.find(p => p.id === initialBinding?.presetId);
     const refs = initialRecord && templateBindings(initialRecord.preset, templateCatalog);
     const dynamic = initialBinding?.enabled && initialRecord && Object.values(refs ?? {}).some(ref => ref?.mode === 'linked-dynamic');
@@ -446,7 +475,7 @@ const chatConnection = () => {
         prefill: { ...prefillTurn(options), enabled: (initial.deepseekBetaPrefix || initial.forcePrefill) &&
             (connectionInfo?.protocol === 'chat-completions' || options.provider === DEEPSEEK_CHAT_PROVIDER_ID),
           revision: initial.revision, target: record.preset.dsh_prefill_target === 'content' ? 'content' : 'reasoning',
-          bindingKey: digest({ binding, preset: record.preset, editVersion: record.editVersion, postToolPrefixMode: initial.postToolPrefixMode, postToolPrefixText: initial.postToolPrefixText }),
+          bindingKey: digest({ binding: persistedBinding(binding), preset: record.preset, editVersion: record.editVersion, postToolPrefixMode: initial.postToolPrefixMode, postToolPrefixText: initial.postToolPrefixText }),
           watch: invalidate => store.observe(current => {
             if (dependencyKey(current) !== expectedDependency) invalidate();
           }),
@@ -456,7 +485,7 @@ const chatConnection = () => {
     const preparedTemplates = dynamic ? await lifecycle.track(prepare(initialRecord!, initialBinding!)) : undefined;
     const dynamicBodies = preparedTemplates?.bodies;
 
-    if (wantsPreset || catalogChanged || needsDisablePin) {
+    if (initialBinding?.enabled || catalogChanged || needsPin) {
       const prepared = await lifecycle.track(store.transaction((current: PresetState) => {
         preparedTemplates?.assertAvailable();
         if (expectedDependency !== undefined && (dependencyKey(current) !== expectedDependency ||
@@ -465,22 +494,11 @@ const chatConnection = () => {
         if (observed.length > 0 && syncToolCatalog(current, modeId, observed)) changed = true;
         let binding = ownGet(current.bindings, sessionId);
         if (!binding) {
-          const originOverride = sessionOriginPresetOverride(current, session);
-          if (originOverride.kind === 'disabled') {
-            binding = { enabled: false, presetId: '', characterId: null, values: {}, markers: {} };
+          const automatic = autoBindingForSession(current, session);
+          if (automatic) {
+            binding = persistedBinding(automatic);
             assign(current.bindings, sessionId, binding);
             changed = true;
-          } else if (originOverride.kind === 'preset') {
-            binding = { enabled: true, presetId: originOverride.record.id, characterId: null, values: {}, markers: {} };
-            assign(current.bindings, sessionId, binding);
-            changed = true;
-          } else if (shouldAutoEnable(current, session)) {
-            const record = defaultRecord(current, sessionModeId(session));
-            if (record) {
-              binding = { enabled: true, presetId: record.id, characterId: null, values: {}, markers: {} };
-              assign(current.bindings, sessionId, binding);
-              changed = true;
-            }
           }
         }
         if (changed) current.revision++;
@@ -558,7 +576,8 @@ const chatConnection = () => {
     const policy = effectiveToolPolicy(policySnapshot, sessionId, modeId, options.tools);
     const filteredTools = filterTools(options.tools, policy);
     const toolsChanged = (options.tools?.length ?? 0) !== filteredTools.length;
-    const compiledMessages = compiled?.messages ?? history;
+    const baseMessages = compiled?.messages ?? history;
+    const { messages: compiledMessages, ptcPrompt } = attachPtc(modeId, incoming, baseMessages, filteredTools);
     // Preset context files are materialized per request. The compiled result carries their
     // identity only, so a cached per-session compilation never duplicates the bytes.
     // Check modality before admission so a text-only model never uploads or normalizes images it
@@ -589,9 +608,9 @@ const chatConnection = () => {
     }
 
     const spreset = compiled && requestRecord ? spresetSettings(requestRecord.preset) : undefined;
-    if (spreset?.OutputPreprocessing?.enabled && spreset.OutputPreprocessing.consumeToolCalls && filteredTools.some(tool => tool.name === 'run_code')) {
-      throw new Error('实验性 SPreset 调用消费暂不支持 PTC，请切换到原生工具模式或关闭消费');
-    }
+    // Never consume the program source as if it were a preset tool's arguments.
+    const outputSettings = spreset?.OutputPreprocessing?.consumeToolCalls && filteredTools.some(t => t.name === 'run_code')
+      ? { ...spreset, OutputPreprocessing: { ...spreset.OutputPreprocessing, consumeToolCalls: false } } : spreset;
     const request = routedRequest({ ...options, ...(requestSettings?.maxTokens ? { maxTokens: requestSettings.maxTokens } : {}) }, messages, filteredTools);
     // The compatibility bridge is chat-completions only: under the Messages mode it
     // must never arm, so an unadapted prefix is never sent.
@@ -611,7 +630,7 @@ const chatConnection = () => {
     const releaseBeta = compiled !== null ? deepSeekBeta.activate(sessionId, prefixKey, {
       mode: connectionProtocolFor(requestState, connectionInfo),
       ...requestSettings,
-      target: prefixTarget,
+      target: prefixTarget, ptcPrompt,
       fillMissingReasoning: chatFillMissingReasoning(),
       toolCalls: requestState.prefixToolCalls === true,
       removeNonOfficialTools: requestState.prefixNonOfficialRemoveTools !== false,
@@ -623,7 +642,7 @@ const chatConnection = () => {
       let convertedByBridge = false;
       const source = dispatch(() => ctx.llm.stream(request), converted => { convertedByBridge = converted; },
         releaseBeta?.registry);
-      const content = consumeSPresetStream(source, spreset, {
+      const content = consumeSPresetStream(source, outputSettings, {
         provider: { source: request.provider, model: request.model },
         stream: requestSettings?.stream !== false,
       }, options.signal);
@@ -649,13 +668,8 @@ const chatConnection = () => {
 
   const displayAvailability = installDisplayConfig(ctx, store, () => !startupError && !lifecycle.closing,
     (state, sessionId) => {
-      const explicit = ownGet(state.bindings, sessionId);
-      if (explicit) return explicit;
       const session = ctx.sessions.get(sessionId);
-      const originOverride = sessionOriginPresetOverride(state, session);
-      if (originOverride.kind === 'disabled') return undefined;
-      if (originOverride.kind === 'preset') return bindingFromRecord(originOverride.record);
-      return defaultBinding(state, sessionModeId(session));
+      return resolveSessionBinding(state, session, sessionId) ?? defaultBinding(state, sessionModeId(session));
     });
 
   const assets = new Map<string, [string, string]>([
@@ -669,6 +683,7 @@ const chatConnection = () => {
     ...['display-regex', 'prompt-regex', 'macros', 'compaction', 'dsh-template-source'].map(file => [`${BASE}/regex/${file}.mjs`, [`lib/${file}.mjs`, 'text/javascript']] as [string, [string, string]]),
     [`${BASE}/spreset-tools.js`, ['web/spreset-tools.js', 'text/javascript']],
     [`${BASE}/dsh-template-editor.js`, ['web/dsh-template-editor.js', 'text/javascript']],
+    [`${BASE}/prompt-order-drag.js`, ['web/prompt-order-drag.js', 'text/javascript']],
     [`${BASE}/disclosures.js`, ['web/disclosures.js', 'text/javascript']],
     [`${BASE}/scroll-state.js`, ['web/scroll-state.js', 'text/javascript']],
     [`${BASE}/editor.js`, ['web/editor.js', 'text/javascript']],
@@ -778,24 +793,18 @@ const chatConnection = () => {
           const session = sessionId ? ctx.sessions.get(sessionId) : undefined;
           const inputMode = url.searchParams.get('modeId') ?? '';
           const liveMode = sessionModeId(session) || inputMode || ctx.agentPresets?.defaultId || '';
+          const fallback = !lastBinding ? autoBindingForSession(state, session, liveMode) : undefined;
           if (url.searchParams.has('picker')) {
             const mode = inputMode || liveMode;
-            const binding = lastBinding;
-            const originOverride = !binding ? sessionOriginPresetOverride(state, session) : { kind: 'none' as const };
-            const defaultPreset = originOverride.kind === 'preset' ? originOverride.record
-              : originOverride.kind === 'disabled' ? undefined : defaultRecord(state, mode);
-            const presetId = binding?.presetId || defaultPreset?.id || null;
+            const binding = lastBinding ?? autoBindingForSession(state, session, mode);
+            const presetId = (binding?.presetId ?? defaultRecord(state, mode)?.id) || null;
             const picked = state.presets.find(record => record.id === (url.searchParams.get('presetId') ?? presetId));
-            const automatic = originOverride.kind === 'preset' ? true
-              : originOverride.kind === 'disabled' ? false
-                : session && mode === sessionModeId(session)
-                  ? shouldAutoEnable(state, session) : state.autoEnableModes.includes(mode);
             const modes = await agentModeRows(ctx);
             return respond(res, 200, {
               revision: state.revision, sessionReady: !!session, mode: modes.find(row => row.id === mode)?.name ?? mode,
               presets: state.presets.map(({ id, name }) => ({ id, name })),
               presetId,
-              explicit: !!binding, enabled: binding?.enabled ?? Boolean(defaultPreset && automatic),
+              explicit: !!lastBinding, enabled: binding?.enabled ?? Boolean(presetId && !session && state.autoEnableModes.includes(mode)),
               preview: picked ? presetPickerPreview(picked, binding?.presetId === picked.id ? binding : undefined,
                 templateBindings(picked.preset, templateRegistry.service.list())) : null,
             });
@@ -818,7 +827,7 @@ const chatConnection = () => {
             sidePresetMode: state.sidePresetMode,
             sidePresetId: state.sidePresetId,
             sidePresetSince: state.sidePresetSince,
-            presetMode: liveMode === AGENT_PRESET_ID,
+            presetMode: isPresetMode(liveMode),
             sessionMode: liveMode,
             protocol: sessionId ? protocolObserver.last(sessionId) ?? null : null,
             connectionChoice: connectionSelection(ctx, sessionId),
@@ -826,7 +835,6 @@ const chatConnection = () => {
           };
           if (url.searchParams.get('connectionOnly') === '1') return respond(res, 200, connectionState);
           const connectionInfo = sessionConnection(ctx, sessionId);
-          const fallback = !ownGet(state.bindings, sessionId) ? autoBindingForSession(state, session, liveMode) : undefined;
           const modes = await agentModeRows(ctx);
           const discovered = await discoverModeToolCatalogs(ctx, modes);
           const catalogs = requestToolCatalogs(ctx, state, discovered.catalogs, sessionId);
@@ -865,8 +873,10 @@ const chatConnection = () => {
             last: lastCompilation ?? null,
             protocolMode: state.protocolMode,
             connection: connectionInfo,
+            // Editors use this to warn before an image reaches a text-only model.
+            imageSupport: await imageSupportOf(ctx, sessionId),
             protocolSwitched: Boolean(sessionId && protocolObserver.last(sessionId)?.switchedFrom),
-            protocolMismatch: presetProtocolMismatch(state, sessionId, session, protocolObserver, connectionInfo),
+            protocolMismatch: presetProtocolMismatch(state, sessionId, (lastBinding ?? fallback)?.enabled === true, protocolObserver, connectionInfo),
           });
         }
         if (req.method !== 'POST') return respond(res, 405, { error: 'Method not allowed' });
@@ -896,12 +906,13 @@ const chatConnection = () => {
           const mode = sessionModeId(session) || (!session ? String(body.modeId ?? '') : '') || ctx.agentPresets?.defaultId || '';
           const connection = sessionConnection(ctx, sessionId);
           const protocol = connectionProtocolFor(current, connection);
-          let history = previewHistory(ctx, body);
+          const incoming = session?.deriveMessages?.() ?? [];
+          let history = previewHistory(incoming, mode, body);
           const controller = new AbortController();
           res.on?.('close', () => controller.abort(new Error('预览已取消')));
-          const dshSystemTemplate = mode !== AGENT_PRESET_ID && dshSystemPromptEnabled(body.preset)
+          const dshSystemTemplate = !isPresetMode(mode) && dshSystemPromptEnabled(body.preset)
             ? await readDshSystemTemplate(ctx, sessionId, mode, controller.signal) : undefined;
-          if (mode !== AGENT_PRESET_ID && dshSystemPromptEnabled(body.preset) && !dshSystemTemplate?.available && (Object.hasOwn(body.preset.dsh_system_prompt_templates ?? {}, mode) || Object.hasOwn(body.preset.dsh_system_prompt_sections ?? {}, mode))) throw new Error('当前无法读取 DSH 提示词服务，无法展开自定义模式模板');
+          if (!isPresetMode(mode) && dshSystemPromptEnabled(body.preset) && !dshSystemTemplate?.available && (Object.hasOwn(body.preset.dsh_system_prompt_templates ?? {}, mode) || Object.hasOwn(body.preset.dsh_system_prompt_sections ?? {}, mode))) throw new Error('当前无法读取 DSH 提示词服务，无法展开自定义模式模板');
           if (dshSystemTemplate?.available) history = withoutDshPrompt(history);
           const requestSettings = readRequestSettings(validatePreset(body.preset));
           const options = { ...body.options, dshSystemTemplate, local: sessionVariables(current, sessionId, body.presetId ?? ownGet(current.bindings, sessionId)?.presetId)?.result.local, global: current.global,
@@ -920,15 +931,16 @@ const chatConnection = () => {
             new Set(getOrder(body.preset, options.characterId).filter(i => i.enabled).map(i => i.identifier))).references;
           const key = compilationKey(body.preset, history, { ...options, forcePrefill: current.forcePrefill }, protocol, references, prepared.bodies);
           const compiled = compilePreset(body.preset, history, { ...options, seed: key, templateCatalog: prepared.catalog, dynamicBodies: prepared.bodies, dshSystemTemplate, forcePrefill: current.forcePrefill === true });
-          const adapted = adaptPresetForMessages(compiled.messages);
-          const result = { ...compiled, messages: adapted.messages,
-            ...(protocol === 'messages' ? { assistantPrefix: { active: false }, warnings: [...compiled.warnings, ...adapted.notes] } : {}) };
           const selection = connectionSelection(ctx, sessionId);
           const provider = selection.provider ?? connection?.provider ?? '';
           const agent = ctx.agents?.get(sessionId);
           const scopedTools = agent?.ctx?.tools;
           const agentTools = scopedTools?.schemas || scopedTools?.getAll ? readToolSchemas(scopedTools, agent) : undefined;
           const tools = filterTools(agentTools ?? [], effectiveToolPolicy(toolPolicySnapshot(current), sessionId, mode, agentTools));
+          const adapted = adaptPresetForMessages(compiled.messages);
+          const { messages, ptcPrompt } = attachPtc(mode, incoming, adapted.messages, tools);
+          const result = { ...compiled, messages,
+            ...(protocol === 'messages' ? { assistantPrefix: { active: false }, warnings: [...compiled.warnings, ...adapted.notes] } : {}) };
           let callConfig: Record<string, unknown> = { provider, model: selection.model ?? '', reasoningEffort: selection.reasoningEffort ?? undefined };
           if (ctx.llm.resolveCallConfig && provider === DEEPSEEK_CHAT_PROVIDER_ID) {
             callConfig = await ctx.llm.resolveCallConfig(callConfig as { provider: string; model: string }, controller.signal);
@@ -944,7 +956,7 @@ const chatConnection = () => {
               const prefillActive = result.assistantPrefix.active === true || current.forcePrefill === true;
               const content = (current.deepseekBetaPrefix === true || current.forcePrefill === true) && prefillActive
                 ? messageText(result.messages.at(-1)) : '';
-              const registry = new Map([[sessionId, new Map([[content, { count: 1, ...requestSettings, mode: 'chat-completions' as const, target: body.preset.dsh_prefill_target === 'content' ? 'content' as const : 'reasoning' as const, fillMissingReasoning: config.fillMissingReasoning, toolCalls: current.prefixToolCalls === true,
+              const registry = new Map([[sessionId, new Map([[content, { count: 1, ...requestSettings, ptcPrompt, mode: 'chat-completions' as const, target: body.preset.dsh_prefill_target === 'content' ? 'content' as const : 'reasoning' as const, fillMissingReasoning: config.fillMissingReasoning, toolCalls: current.prefixToolCalls === true,
                 removeNonOfficialTools: current.prefixNonOfficialRemoveTools !== false, extractOutput: current.prefixOutputExtraction === true }]])]]);
               const rewritten = rewriteDeepSeekPrefixFetch(config.baseURL + '/chat/completions', {
                 method: 'POST', headers: { 'x-deepseek-harness-session-id': sessionId }, body: JSON.stringify(wire),
@@ -954,7 +966,8 @@ const chatConnection = () => {
             } catch { result.warnings.push('附件或适配器需要发送阶段准备；当前预览为适配器输入，实际发送后可查看最终 Raw'); }
           } else result.warnings.push('当前适配器未提供纯序列化预览；显示适配器输入，实际发送后可查看最终 Raw');
           if (!agentTools) result.warnings.push('当前会话工具范围尚未建立；以发送时的工具列表为准');
-          if (mode !== AGENT_PRESET_ID && dshSystemPromptEnabled(body.preset) && !dshSystemTemplate?.available) result.warnings.push('当前无法读取 DSH 提示词服务；宿主提示词以实际请求为准');
+          if (!isPresetMode(mode) && dshSystemPromptEnabled(body.preset) && !dshSystemTemplate?.available) result.warnings.push('当前无法读取 DSH 提示词服务；宿主提示词以实际请求为准');
+          if (mode === PRESET_PTC_MODE_ID) result.warnings.push('PTC 工具说明按发送时的工具集合生成，以实际请求为准');
           return respond(res, 200, { ...result, raw, source, snapshotId: randomUUID(), displayMessages: previewMessages(JSON.parse(raw), messageOrigins(result.messages)),
             previewHistoryIds: history.map(m => m.id), at: new Date().toISOString() });
         }
@@ -1225,10 +1238,10 @@ const chatConnection = () => {
             if (sessionId) {
               const session = ctx.sessions.get(sessionId);
               if (!session) throw new Error('缺少有效的会话 ID');
-              const previous = ownGet(state.bindings, sessionId);
+              const previous = resolveSessionBinding(state, session, sessionId);
               validateBinding(state, { sessionId, binding: {
                 ...previous,
-                enabled: previous?.enabled ?? Boolean(autoBindingForSession(state, session)?.enabled),
+                enabled: previous?.enabled ?? false,
                 presetId: record.id,
                 characterId: previous?.presetId === record.id ? previous.characterId : null,
               } });
@@ -1263,7 +1276,10 @@ const chatConnection = () => {
             const prefillApplied = !!imported?.sharePackage?.prefill;
             if (prefillApplied) applyPackagePrefill(state, record);
             const extractionTemplateAdded = imported ? ensurePackageExtractionTemplate(record.preset, state.prefixOutputExtraction === true, !prefillApplied) : false;
-            if (old) state.presets[state.presets.indexOf(old)] = record;
+            if (old) {
+              state.presets[state.presets.indexOf(old)] = record;
+              repairOrderGroups(state, [record]);
+            }
             else state.presets.push(record);
             // Deleted prompt bodies must not leave editor guards attached to stale identifiers.
             const promptIds = new Set(record.preset.prompts.map((prompt: { identifier: string }) => prompt.identifier));
@@ -1278,7 +1294,7 @@ const chatConnection = () => {
             const [removed] = state.presets.splice(index, 1);
             const fallback = state.presets.find(preset => preset.id === state.selectedPresetId) ??
               state.presets.find(preset => preset.id === state.defaultPresetId) ??
-              state.presets[index] ?? state.presets[index - 1] ?? state.presets[0];
+              fallbackPreset(state, index);
             if (state.selectedPresetId === removed.id) state.selectedPresetId = fallback?.id ?? null;
             if (state.defaultPresetId === removed.id) state.defaultPresetId = fallback?.id ?? null;
             for (const [modeId, presetId] of Object.entries(state.modeDefaultPresets)) {
@@ -1395,11 +1411,11 @@ const chatConnection = () => {
               throw new Error('自动启用模式列表包含未知模式');
             }
             const previous = new Set(state.autoEnableModes);
-            const selected = [...new Set([AGENT_PRESET_ID, ...body.modes])];
+            const selected = [...new Set([...AUTO_PRESET_MODE_IDS, ...body.modes])];
             const now = Date.now();
             for (const id of selected) if (!previous.has(id)) state.autoEnableSince[id] = now;
             for (const id of Object.keys(state.autoEnableSince)) if (!selected.includes(id)) delete state.autoEnableSince[id];
-            state.autoEnableSince[AGENT_PRESET_ID] = 0;
+            for (const id of AUTO_PRESET_MODE_IDS) state.autoEnableSince[id] = 0;
             state.autoEnableModes = selected;
             state.revision++;
             return { revision: state.revision, modes: selected };
@@ -1425,7 +1441,7 @@ const chatConnection = () => {
             const sessionId = typeof body.sessionId === 'string' ? body.sessionId : '';
             const session = sessionId && ctx.sessions.get(sessionId);
             if (!session) throw new Error('当前会话尚未就绪，请重试');
-            const binding = ownGet(state.bindings, sessionId);
+            const binding = resolveSessionBinding(state, session, sessionId);
             if (body.presetId === null) {
               delete state.bindings[sessionId];
               if (binding?.presetId !== defaultRecordForSession(state, session)?.id) delete state.sessions[sessionId];
@@ -1499,7 +1515,7 @@ const chatConnection = () => {
             state.presets[oldIndex] = record;
             state.revision++;
             const sessionId = typeof body.sessionId === 'string' ? body.sessionId : '';
-            const binding = sessionId ? ownGet(state.bindings, sessionId) : undefined;
+            const binding = sessionId ? resolveSessionBinding(state, ctx.sessions.get(sessionId), sessionId) : undefined;
             return {
               revision: state.revision,
               editVersion: record.editVersion,
@@ -1562,29 +1578,48 @@ function validateBinding(state: PresetState, body: Record<string, any>) {
   });
 }
 
-function presetCommand(store: PresetStore) {
+async function saveConversation(store: PresetStore, session: SessionLike, name: string) {
+  if (name.length > 200) return { kind: 'error', text: '预设名称不能超过 200 个字符' };
+  let preset;
+  try { preset = conversationPreset(session.deriveMessages?.() ?? []); }
+  catch (error) { return { kind: 'error', text: error instanceof Error ? error.message : '会话读取失败，未保存。' }; }
+  const title = name || '会话 ' + new Date().toLocaleString('zh-CN', { hour12: false });
+  return store.transaction(state => {
+    if (state.presets.some(record => record.name === title)) {
+      return { kind: 'error', text: '已有同名预设，请用 /preset save 其他名称 保存。' };
+    }
+    state.presets.push({ id: randomUUID(), editVersion: randomUUID(), name: title, preset, sessionSnapshot: true });
+    state.revision++;
+    return { kind: 'success', text: `已将 ${preset.prompts.length - 1} 条会话记录保存为预设「${title}」，可在右侧栏选择使用。分享前请检查思考内容和工具数据。` };
+  });
+}
+
+function presetCommand(store: PresetStore, { resolveSessionBinding, defaultRecordForSession }: ReturnType<typeof createSessionPresetBindings>) {
   return {
     name: 'preset',
-    description: '切换当前会话的预设注入（/preset [on|off|status]）',
-    input: { hint: '[on|off|status]' },
+    description: '切换预设注入、查看状态或将当前会话保存为预设',
+    input: { hint: '[on|off|status|save [名称]]' },
     handler: async (invocation: CommandInvocation) => {
-      const input = String(invocation.rawInput ?? '').trim().toLowerCase();
+      const raw = String(invocation.rawInput ?? '').trim();
+      const save = /^save(?:\s+(.+))?$/i.exec(raw);
+      if (save) return saveConversation(store, invocation.agent.session, save[1] ?? '');
+      const input = raw.toLowerCase();
       if (!['', 'on', 'off', 'status'].includes(input)) {
-        return { kind: 'error', text: '用法：/preset [on|off|status]' };
+        return { kind: 'error', text: '用法：/preset [on|off|status|save [名称]]' };
       }
       const session = invocation.agent.session;
       const sessionKey = session.id ?? '';
       const before = (await store.read()) as PresetState;
-      const explicit = ownGet(before.bindings, sessionKey);
+      const binding = resolveSessionBinding(before, session, sessionKey);
       const mode = sessionModeId(session);
-      const enabled = explicit?.enabled ?? Boolean(autoBindingForSession(before, session)?.enabled);
+      const enabled = binding?.enabled ?? false;
       if (input === 'status') {
-        const record = explicit?.presetId ? before.presets.find(p => p.id === explicit.presetId) : defaultRecordForSession(before, session);
+        const record = binding ? before.presets.find(p => p.id === binding.presetId) : defaultRecordForSession(before, session);
         return { kind: 'success', text: `预设注入：${enabled ? '已开启' : '已关闭'}${record ? `（${record.name}）` : ''}` };
       }
       const target = input === 'on' ? true : input === 'off' ? false : !enabled;
       return await store.transaction((state: PresetState) => {
-        const current = ownGet(state.bindings, sessionKey);
+        const current = resolveSessionBinding(state, session, sessionKey);
         const record = current?.presetId ? state.presets.find(p => p.id === current.presetId)
           : (defaultRecordForSession(state, session) ?? defaultRecord(state, mode));
         if (target && !record) return { kind: 'error', text: '尚未保存模式默认预设，请先在预设工作台中设置。' };
@@ -1614,13 +1649,11 @@ function presetCommand(store: PresetStore) {
 function presetProtocolMismatch(
   state: PresetState,
   sessionId: string,
-  session: SessionLike | undefined,
+  enabled: boolean,
   observer: ReturnType<typeof createProtocolObserver>,
   connection: ConnectionProtocolInfo | null,
 ): string | null {
   if (connectionProtocolFor(state, connection) === 'messages') return null;
-  const binding = ownGet(state.bindings, sessionId);
-  const enabled = binding?.enabled ?? Boolean(session && autoBindingForSession(state, session)?.enabled);
   if (!enabled) return null;
   const observed = observer.last(sessionId);
   if (!observed) return null;
@@ -1731,6 +1764,46 @@ function presetShareAssets(record: { sharePackage?: unknown }): Readonly<Record<
  * projects such images away without telling anyone, so this reproduces the official admission
  * failure — same code and wording — at the boundary where the plugin hands the request over.
  */
+/**
+ * Whether the session's current model accepts image input, for the editors' non-fatal pre-check.
+ * `null` means the host did not declare the capability, which is not a refusal: the request path
+ * only rejects a model that declares a modality list without 'image'.
+ */
+const imageSupportCache = new Map<string, { at: number; value: { provider: string; model: string; supportsImages: boolean | null } }>();
+const IMAGE_SUPPORT_TTL_MS = 15_000;
+
+async function imageSupportOf(
+  ctx: PluginContext, sessionId: string,
+): Promise<{ provider: string; model: string; supportsImages: boolean | null } | null> {
+  if (!sessionId) return null;
+  let provider: string | null = null;
+  let model: string | null = null;
+  try {
+    const selection = connectionSelection(ctx, sessionId);
+    provider = selection?.provider ?? null;
+    model = selection?.model ?? null;
+  } catch { return null; }
+  if (!provider || !model) return null;
+  const key = provider + '/' + model;
+  const cached = imageSupportCache.get(key);
+  if (cached !== undefined && Date.now() - cached.at < IMAGE_SUPPORT_TTL_MS) return cached.value;
+  const llm = (ctx.get?.('llm') ?? (ctx as unknown as { llm?: unknown }).llm) as
+    { resolveModelInfo?: (provider: string, model: string) => Promise<unknown> } | undefined;
+  let supportsImages: boolean | null = null;
+  if (typeof llm?.resolveModelInfo === 'function') {
+    try {
+      const info = await llm.resolveModelInfo(provider, model) as { inputModalities?: readonly string[] };
+      const modalities = info?.inputModalities;
+      // Undeclared is unknown, not a refusal: the editors must not warn on a guess.
+      supportsImages = Array.isArray(modalities) ? modalities.includes('image') : null;
+    } catch { supportsImages = null; }
+  }
+  const value = { provider, model, supportsImages };
+  if (imageSupportCache.size > 16) imageSupportCache.clear();
+  imageSupportCache.set(key, { at: Date.now(), value });
+  return value;
+}
+
 async function assertImageInput(ctx: PluginContext, options: StreamOptions): Promise<void> {
   const llm = (ctx.get?.('llm') ?? (ctx as unknown as { llm?: unknown }).llm) as
     { resolveModelInfo?: (provider: string, model: string) => Promise<unknown> } | undefined;
@@ -1837,10 +1910,15 @@ async function resolveChatApiKey(ctx: PluginContext, ref: string): Promise<strin
   return key;
 }
 
-function bindingFromRecord(record: PresetRecord): PresetBinding {
+// Inheritance is a UI hint. Pinning the same selection must not change its retry identity.
+function persistedBinding({ inherited: _inherited, ...binding }: PresetBinding): PresetBinding {
+  return binding;
+}
+
+function bindingFromRecord(record?: PresetRecord): PresetBinding {
   return {
-    enabled: true,
-    presetId: record.id,
+    enabled: record !== undefined,
+    presetId: record?.id ?? '',
     characterId: null,
     values: {},
     markers: {},
@@ -1851,7 +1929,7 @@ function defaultRecord(state: PresetState, modeId?: string): PresetRecord | unde
   const modeDefault = ownGet(state.modeDefaultPresets, modeId);
   return state.presets.find(p => p.id === modeDefault) ??
     state.presets.find(p => p.id === state.selectedPresetId) ??
-    state.presets.find(p => p.id === state.defaultPresetId) ?? state.presets[0];
+    state.presets.find(p => p.id === state.defaultPresetId) ?? fallbackPreset(state);
 }
 function defaultBinding(state: PresetState, modeId?: string): PresetBinding | undefined {
   const record = defaultRecord(state, modeId);
@@ -1917,21 +1995,48 @@ function sessionOriginPresetOverride(state: PresetState, session: SessionLike | 
   }
   return { kind: 'none' };
 }
-function defaultRecordForSession(state: PresetState, session: SessionLike | undefined, modeId?: string): PresetRecord | undefined {
-  const originOverride = sessionOriginPresetOverride(state, session);
-  if (originOverride.kind === 'preset') return originOverride.record;
-  if (originOverride.kind === 'disabled') return undefined;
-  return defaultRecord(state, modeId ?? sessionModeId(session));
-}
-function autoBindingForSession(state: PresetState, session: SessionLike | undefined, modeIdOverride?: string): PresetBinding | undefined {
-  const originOverride = sessionOriginPresetOverride(state, session);
-  if (originOverride.kind === 'disabled') return undefined;
-  if (originOverride.kind === 'preset') return bindingFromRecord(originOverride.record);
-  return shouldAutoEnable(state, session) ? defaultBinding(state, modeIdOverride ?? sessionModeId(session)) : undefined;
-}
-function resolveSessionBinding(state: PresetState, session: SessionLike | undefined, sessionId?: string): PresetBinding | undefined {
-  const id = sessionId ?? session?.id ?? '';
-  return (id ? ownGet(state.bindings, id) : undefined) ?? autoBindingForSession(state, session);
+function createSessionPresetBindings(sessions: PluginContext['sessions']) {
+  function modeBinding(state: PresetState, session: SessionLike, modeId = sessionModeId(session)): PresetBinding | undefined {
+    const enabled = modeId === sessionModeId(session) ? shouldAutoEnable(state, session) : state.autoEnableModes.includes(modeId);
+    return enabled ? defaultBinding(state, modeId) : undefined;
+  }
+
+  function fromParent(binding?: PresetBinding): PresetBinding {
+    // Each subagent has its own variable state and marker overrides.
+    return { ...bindingFromRecord(), enabled: binding?.enabled === true,
+      presetId: binding?.presetId ?? '', characterId: binding?.characterId ?? null };
+  }
+
+  function autoBindingForSession(state: PresetState, session: SessionLike | undefined, modeId?: string): PresetBinding | undefined {
+    if (!session) return undefined;
+    const seen = new Set([session.id]);
+    let current = session;
+    while (true) {
+      const override = sessionOriginPresetOverride(state, current);
+      if (override.kind === 'disabled') return bindingFromRecord();
+      if (override.kind === 'preset') return bindingFromRecord(override.record);
+      const parentId = current.header?.origin === 'subagent' ? current.header.parentSession : undefined;
+      if (!parentId) break;
+      if (seen.has(parentId)) return modeBinding(state, session, modeId);
+      const pinned = ownGet(state.bindings, parentId);
+      if (pinned) return fromParent(pinned);
+      const parent = sessions.get(parentId);
+      if (!parent) break;
+      seen.add(parentId);
+      current = parent;
+    }
+    return current === session ? modeBinding(state, session, modeId) : fromParent(modeBinding(state, current));
+  }
+
+  function defaultRecordForSession(state: PresetState, session: SessionLike | undefined, modeId?: string): PresetRecord | undefined {
+    const automatic = autoBindingForSession(state, session, modeId);
+    return automatic ? state.presets.find(p => p.id === automatic.presetId) : defaultRecord(state, modeId ?? sessionModeId(session));
+  }
+
+  function resolveSessionBinding(state: PresetState, session: SessionLike | undefined, sessionId = session?.id): PresetBinding | undefined {
+    return ownGet(state.bindings, sessionId) ?? autoBindingForSession(state, session);
+  }
+  return { autoBindingForSession, defaultRecordForSession, resolveSessionBinding };
 }
 function resolveOrderGroup(preset: import('./lib/types.mjs').SillyTavernPreset, characterId?: string | number | null) {
   const groups = preset.prompt_order ?? [];
@@ -2003,6 +2108,11 @@ function shouldAutoEnable(state: PresetState, session: SessionLike | undefined):
   if (!state.autoEnableModes.includes(modeId)) return false;
   const since = Number(state.autoEnableSince[modeId] ?? 0);
   return sessionCreatedAt(session) >= since;
+}
+// Keep the SDK separate from preset content, including in the draft wire preview.
+function attachPtc(mode: string, incoming: HostMessage[], base: HostMessage[], tools: Parameters<typeof withPtcPrompt>[2]) {
+  const messages = mode === PRESET_PTC_MODE_ID ? withPtcPrompt(incoming, base, tools) : base;
+  return { messages, ptcPrompt: messages !== base ? messageText(messages[0]) : undefined };
 }
 function presetModeHistory(messages: HostMessage[]): HostMessage[] {
   // Newer DSH sessions persist prompt/runtime messages with dedicated source kinds.
@@ -2274,11 +2384,8 @@ function regexTestResult(body: Record<string, any>): Record<string, unknown> {
   };
 }
 
-function previewHistory(ctx: PluginContext, body: Record<string, any>): HostMessage[] {
-  const session = ctx.sessions.get(body.sessionId);
-  const derived = session?.deriveMessages?.() ?? [];
-  const exclusive = sessionModeId(session) === AGENT_PRESET_ID;
-  const history = exclusive || !dshSystemPromptEnabled(body.preset) ? presetModeHistory(derived) : derived;
+function previewHistory(derived: HostMessage[], mode: string, body: Record<string, any>): HostMessage[] {
+  const history = isPresetMode(mode) || !dshSystemPromptEnabled(body.preset) ? presetModeHistory(derived) : derived;
   return body.input ? [...history, {
     id: 'preview-user',
     role: 'user',

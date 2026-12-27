@@ -45,7 +45,7 @@ function closeBlock(block) {
         default: return { type: 'tool-call', id: block.callId ?? '', name: block.name ?? '', arguments: block.text };
     }
 }
-export async function* translate(payloads) {
+export async function* translate(payloads, identity = {}) {
     let nextIndex = 0;
     let textBlock;
     let reasoningBlock;
@@ -64,10 +64,13 @@ export async function* translate(payloads) {
                 yield { type: 'block-end', index: block.index, block: closeBlock(block) };
             if (pendingUsage)
                 yield { type: 'usage', usage: pendingUsage };
-            const reason = pendingFinish ?? { kind: 'stop' };
-            yield { type: 'finish', reason: reason.kind === 'stop' && order.length === 0
-                    ? { kind: 'error', failure: { message: 'model returned a completed response with no content', code: EMPTY_RESPONSE_CODE } }
-                    : reason };
+            const finish = pendingFinish ?? { kind: 'stop' };
+            const reason = finish.kind === 'stop' && order.length === 0
+                ? { kind: 'error', failure: { message: 'model returned a completed response with no content', code: EMPTY_RESPONSE_CODE } }
+                : finish;
+            yield reason.kind === 'error' || reason.kind === 'aborted'
+                ? { type: 'finish', reason: { ...reason, failure: { ...reason.failure, ...identity } } }
+                : { type: 'finish', reason, ...identity };
             return;
         }
         let chunk;

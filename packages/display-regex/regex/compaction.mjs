@@ -18,9 +18,14 @@ export const COMPACT_CHECKPOINT_KIND = 'compact-checkpoint';
 export function isCompactionCheckpoint(message) {
     return message?.source?.kind === COMPACT_CHECKPOINT_KIND;
 }
+const HOST_CONTEXT_KINDS = new Set(['system-prompt', 'runtime-context', 'time-context', 'skill-catalog']);
+/** DSH also sends context snapshots using the user role. */
+export function isHostContext(message) {
+    return HOST_CONTEXT_KINDS.has(message?.source?.kind ?? '');
+}
 /** Whether a message is a user turn, including one that consists only of attachments. */
 export function isUserAuthored(message) {
     return message?.role === 'user' &&
-        message.source?.kind !== 'tool' && message.source?.kind !== 'runtime-context' &&
+        message.source?.kind !== 'tool' && !isHostContext(message) &&
         !isCompactionCheckpoint(message) && !message.content?.some(block => block.type === 'tool-result');
 }

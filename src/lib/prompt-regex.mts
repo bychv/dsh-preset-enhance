@@ -7,7 +7,7 @@
  *    untouched and never executed, and the workbench states why;
  *  - tool names, arguments, results, images, attachments and reasoning blocks are never rewritten.
  */
-import { COMPACT_CHECKPOINT_KIND } from './compaction.mjs';
+import { isCompactionCheckpoint, isHostContext } from './compaction.mjs';
 import { renderMacros } from './macros.mjs';
 import type {
   ContentBlock, HostMessage, MacroContext, PromptRegexOptions, PromptRegexTarget, RegexScript,
@@ -315,18 +315,13 @@ export function applyPromptRegex(
 
 /* ------------------------------------------------------- request integration */
 
-/** Host rows that are never chat text: tool plumbing plus prompt/runtime snapshots. */
-// A compaction checkpoint is user-role but not user-authored: prompt regex must not rewrite
-// a summary the model wrote, so it is excluded here alongside host plumbing.
-const NON_CHAT_SOURCES = new Set(['tool', 'system-prompt', 'runtime-context', COMPACT_CHECKPOINT_KIND]);
-
 /**
  * Chat role one history row contributes, or undefined when it is not chat text.
  * A user-role tool result and a host runtime snapshot are not user input.
  */
 export function chatTargetOf(message: HostMessage): PromptRegexTarget | undefined {
   if (message.role !== 'user' && message.role !== 'assistant') return undefined;
-  if (typeof message.source?.kind === 'string' && NON_CHAT_SOURCES.has(message.source.kind)) return undefined;
+  if (message.source?.kind === 'tool' || isHostContext(message) || isCompactionCheckpoint(message)) return undefined;
   const blocks = message.content ?? [];
   if (blocks.some(block => block.type === 'tool-result')) return undefined;
   if (!blocks.some(block => block.type === 'text' && (block.text ?? '').length > 0)) return undefined;

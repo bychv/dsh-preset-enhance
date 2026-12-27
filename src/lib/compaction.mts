@@ -20,6 +20,13 @@ export function isCompactionCheckpoint(message: { source?: { kind?: string } } |
   return message?.source?.kind === COMPACT_CHECKPOINT_KIND;
 }
 
+const HOST_CONTEXT_KINDS = new Set(['system-prompt', 'runtime-context', 'time-context', 'skill-catalog']);
+
+/** DSH also sends context snapshots using the user role. */
+export function isHostContext(message: { source?: { kind?: string } } | undefined | null): boolean {
+  return HOST_CONTEXT_KINDS.has(message?.source?.kind ?? '');
+}
+
 /** Whether a message is a user turn, including one that consists only of attachments. */
 export function isUserAuthored(message: {
   role?: string;
@@ -27,6 +34,6 @@ export function isUserAuthored(message: {
   content?: readonly { type: string }[];
 } | undefined | null): boolean {
   return message?.role === 'user' &&
-    message.source?.kind !== 'tool' && message.source?.kind !== 'runtime-context' &&
+    message.source?.kind !== 'tool' && !isHostContext(message) &&
     !isCompactionCheckpoint(message) && !message.content?.some(block => block.type === 'tool-result');
 }

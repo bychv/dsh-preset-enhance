@@ -2,6 +2,7 @@ import { mkdir, readFile, readdir, stat } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
 import { atomicFilePath, cleanAtomicTemps, isErrno, withWriterLock, writeAtomicFile } from './atomic-file.mjs';
 import { normalizeToolState } from './tool-presets.mjs';
+import { AUTO_PRESET_MODE_IDS } from './modes.mjs';
 import { createDefaultSPresetLibrary, normalizeSPresetEditor, normalizeSPresetLibrary } from './s-preset-library.mjs';
 import type { PresetState, SessionVariables, SubagentPresetMode, ToolCatalogRow, ToolPolicy } from './types.mjs';
 
@@ -27,8 +28,8 @@ const initialState = (): PresetState => ({
   postToolPrefixText: '',
   prefixNonOfficialRemoveTools: true,
   protocolMode: 'chat-completions',
-  autoEnableModes: ['st-preset'],
-  autoEnableSince: { 'st-preset': 0 },
+  autoEnableModes: [...AUTO_PRESET_MODE_IDS],
+  autoEnableSince: Object.fromEntries(AUTO_PRESET_MODE_IDS.map(id => [id, 0])),
   toolCatalogs: {},
   modeToolPolicies: {},
   sessionToolPolicies: {},
@@ -68,8 +69,31 @@ function normalizeOriginPreset(
   return { mode: 'inherit', presetId: null, since: 0 };
 }
 
+/** A replaced preset can retire a group still pinned by existing sessions. */
+export function repairOrderGroups(state: PresetState, records = state.presets): void {
+  const groups = new Map<string, Set<string>>();
+  for (const record of records) {
+    if (!record?.preset) continue;
+    const order = record.preset.prompt_order;
+    if (order != null && !Array.isArray(order)) continue;
+    groups.set(record.id, new Set((order ?? []).map(group => String(group?.character_id))));
+  }
+  for (const binding of Object.values(state.bindings ?? {})) {
+    if (binding?.characterId != null && groups.get(binding.presetId)?.has(String(binding.characterId)) === false) {
+      binding.characterId = null;
+    }
+  }
+}
+
+// Conversation snapshots can contain private text. Never pick one implicitly, even in an empty library.
+export function fallbackPreset(state: PresetState, index = 0) {
+  const eligible = (record: PresetState['presets'][number]) => record && !record.sessionSnapshot;
+  return [state.presets[index], state.presets[index - 1]].find(eligible) ?? state.presets.find(eligible);
+}
+
 function normalize(state: PresetState): PresetState {
   state.presets = Array.isArray(state.presets) ? state.presets : [];
+  repairOrderGroups(state);
   state.defaultPresetId ??= null;
   const presetIds = new Set(state.presets.map(preset => preset?.id));
   state.modeDefaultPresets = Object.fromEntries(Object.entries(recordOf<string>(state.modeDefaultPresets))
@@ -96,15 +120,14 @@ function normalize(state: PresetState): PresetState {
   // fully compatible chat-completions path rather than silently choosing Messages.
   state.protocolMode = state.protocolMode === 'messages' ? 'messages' : 'chat-completions';
   delete state.prefixRelayUrl;
-  state.selectedPresetId ??= state.defaultPresetId ?? state.presets[0]?.id ?? null;
+  state.selectedPresetId ??= state.defaultPresetId ?? fallbackPreset(state)?.id ?? null;
   if (!state.presets.some(preset => preset?.id === state.selectedPresetId)) {
     state.selectedPresetId = state.presets.find(preset => preset?.id === state.defaultPresetId)?.id ??
-      state.presets[0]?.id ?? null;
+      fallbackPreset(state)?.id ?? null;
   }
-  state.autoEnableModes = Array.isArray(state.autoEnableModes) ? state.autoEnableModes : ['st-preset'];
-  if (!state.autoEnableModes.includes('st-preset')) state.autoEnableModes.unshift('st-preset');
+  state.autoEnableModes = [...new Set([...AUTO_PRESET_MODE_IDS, ...(Array.isArray(state.autoEnableModes) ? state.autoEnableModes : [])])];
   state.autoEnableSince = recordOf<number>(state.autoEnableSince);
-  state.autoEnableSince['st-preset'] ??= 0;
+  for (const id of AUTO_PRESET_MODE_IDS) state.autoEnableSince[id] = 0;
   state.toolCatalogs = recordOf<ToolCatalogRow[]>(state.toolCatalogs);
   state.modeToolPolicies = recordOf<ToolPolicy>(state.modeToolPolicies);
   state.sessionToolPolicies = recordOf<ToolPolicy>(state.sessionToolPolicies);
