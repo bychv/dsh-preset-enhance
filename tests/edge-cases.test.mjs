@@ -240,20 +240,28 @@ test('a trailing assistant entry with reasoning still counts as the prefill', ()
     tool_calls: [{ name: 'a' }], tool_call_id: 'self' }), [user('u', 'Q')]).assistantPrefix.active, false);
 });
 
-test('the user prefix does not leak into lastusermessage or an image-only turn', () => {
+test('the user prefix and lastusermessage skip host context after text and image-only turns', () => {
   const preset = { prompts: [{ identifier: 'chatHistory', marker: true, role: 'user' },
     { identifier: 'p', role: 'system', content: 'last=[{{lastusermessage}}]' }],
     prompt_order: order(['chatHistory', 'p']), dsh_user_prefix: 'PRE' };
-  const normal = compilePreset(preset, [user('u', 'ORIGINAL')]);
+  const contexts = ['skill-catalog', 'time-context', 'runtime-context'].map(kind =>
+    ({ ...user(kind, 'Injected ' + kind), source: { kind } }));
+  const normal = compilePreset(preset, [user('u', 'ORIGINAL'), ...contexts]);
   const seen = normal.messages.find(m => m.role === 'system' && String(m.content?.[0]?.text ?? '').includes('last='));
   assert.equal(String(seen.content[0].text), 'last=[ORIGINAL]', 'the macro sees the real user text');
-  assert.equal(normal.messages.filter(m => m.role === 'user').at(-1).content[0].text, 'PRE' + NL + NL + 'ORIGINAL', 'the outbound copy carries it');
+  assert.equal(normal.messages.find(m => m.id === 'u').content[0].text, 'PRE' + NL + NL + 'ORIGINAL', 'the outbound copy carries it');
   // An image-only turn has no text to pollute: the macro stays empty, the prefix is added as text.
   const imageTurn = [{ id: 'i', role: 'user', content: [{ type: 'image', attachment: { attachmentId: 'sha256:' + 'a'.repeat(64) } }] }];
-  const imageOut = compilePreset(preset, imageTurn);
+  const imageHistory = [user('previous', 'OLD'), ...imageTurn, ...contexts];
+  const imageOut = compilePreset(preset, imageHistory);
+  for (const context of contexts) {
+    assert.equal(imageOut.messages.find(m => m.id === context.id), context);
+  }
   const imageSeen = imageOut.messages.find(m => m.role === 'system' && String(m.content?.[0]?.text ?? '').includes('last='));
   assert.equal(String(imageSeen.content[0].text), 'last=[]');
-  assert.deepEqual(imageOut.messages.filter(m => m.role === 'user').at(-1).content.map(b => b.type), ['text', 'image']);
+  assert.deepEqual(imageOut.messages.find(m => m.id === 'i').content.map(b => b.type), ['text', 'image']);
+  const empty = compilePreset({ ...preset, dsh_user_prefix: '{{lastusermessage}}' }, imageHistory);
+  assert.equal(empty.messages.find(m => m.id === 'i'), imageTurn[0], 'an empty expansion preserves the image-only row');
 });
 
 test('the prefix renders the same builtin macros the preset uses', () => {

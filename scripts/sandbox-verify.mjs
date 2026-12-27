@@ -11,7 +11,7 @@
  *   baseline [--out <file>]                  capture a host file inventory (read-only walk)
  *   diff [--before <f>] [--after <f>]        compare two inventories; exit 1 when the host changed
  *   api --url <token-or-base-url>            drive a RUNNING sandbox web instance over HTTP
- *   runtime                                  in-process harness on real DSH packages + mock adapter
+ *   runtime                                  in-process harness on real DSH packages + mock adapter, using the checkout plugin
  *   all --url <url>                          baseline diff (if given) + api + runtime
  *
  * All reports and scratch files go to %TEMP%\dsv (the sandbox path is read-only
@@ -27,6 +27,8 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createRuntimeAgent, loadRuntimeHost } from './runtime-host.mts';
+import { readToolSchemas } from '../lib/modes.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '..');
@@ -791,25 +793,26 @@ async function loadDsh(name) {
   return import(pathToFileURL(file).href);
 }
 
+async function executeVerificationTool(tools, { callId, name, arguments: args, agent, signal }) {
+  if (typeof tools.getAll !== 'function' || typeof tools.schemas === 'function') {
+    return tools.execute({ callId, name, arguments: args, agent, signal });
+  }
+  const { results } = await tools.execute({
+    calls: [{ type: 'tool-call', id: callId, name, arguments: JSON.stringify(args) }],
+    agent, signal,
+  });
+  if (results.length !== 1 || results[0].callId !== callId) throw new Error('unexpected tool batch result');
+  return results[0].result;
+}
+
 async function mcpChecks() {
-  const sdkRoot = path.join(APP_NM, '@modelcontextprotocol', 'sdk');
+  const mcpScope = path.join(APP_NM, '@modelcontextprotocol');
   const fixture = path.join(REPO, 'scripts', 'fixtures', 'mcp-stdio-server.mjs');
   let ctx;
   try {
-    const { Context } = await loadDsh('cordis');
+    const { Context, plugins } = await loadRuntimeHost(APP_NM);
     ctx = new Context();
-    const packages = [
-      ['dsh-llm', {}],
-      ['dsh-session', {}],
-      ['dsh-session-projection', {}],
-      ['dsh-system-prompt', {}],
-      ['dsh-tools', {}],
-      ['dsh-agent', {}],
-      ['dsh-agent-loop', { agents: [] }],
-    ];
-    for (const [name, config] of packages) {
-      await ctx.plugin((await loadDsh(name)).default, config);
-    }
+    for (const plugin of plugins) await ctx.plugin(plugin, {});
 
     const mcp = await loadDsh('dsh-mcp-client');
     const servers = [
@@ -817,24 +820,25 @@ async function mcpChecks() {
       { serverName: 'fixture_beta', marker: 'BETA' },
     ];
     for (const server of servers) {
-      await mcp.apply(ctx, {
+      const config = {
         transport: 'stdio',
         serverName: server.serverName,
         command: process.execPath,
-        args: [fixture, sdkRoot, server.serverName, server.marker],
+        args: [fixture, mcpScope, server.serverName, server.marker],
         env: {},
         cwd: REPO,
         toolCallTimeoutMs: 5_000,
         failOnStartupError: true,
         reconnect: { enabled: false },
-      });
+      };
+      await ctx.plugin({ name: server.serverName, inject: mcp.inject, Config: mcp.Config, apply: mcp.apply }, config);
     }
 
-    const schemas = ctx.tools.schemas();
+    const schemas = readToolSchemas(ctx.tools);
     for (let index = 0; index < servers.length; index += 1) {
       const server = servers[index];
       const publicName = `mcp__${server.serverName}__echo`;
-      const result = await ctx.tools.execute({
+      const result = await executeVerificationTool(ctx.tools, {
         callId: `mcp-fixture-${index + 1}`,
         name: publicName,
         arguments: { text: `request-${index + 1}` },
@@ -911,25 +915,13 @@ async function runtimeChecks() {
   const agents = ['verify_alpha', 'verify_beta'];
   let ctx;
   try {
-    const { Context } = await loadDsh('cordis');
-    const llm = await loadDsh('dsh-llm');
+    const { Context, llm, plugins } = await loadRuntimeHost(APP_NM);
     ctx = new Context();
-    const loaded = [];
-    const packages = [['dsh-llm', {}], ['dsh-session', {}], ['dsh-session-projection', {}], ['dsh-system-prompt', {}], ['dsh-tools', {}], ['dsh-agent', {}], ['dsh-agent-loop', { agents: [] }]];
-    for (const [name, config] of packages) {
-      try {
-        const mod = await loadDsh(name);
-        await ctx.plugin(mod.default, config);
-        loaded.push(name);
-      } catch (error) {
-        record('runtime-load', 'blocked', `could not load real ${name}`, String(error?.message ?? error));
-      }
-    }
-    record('runtime-load', loaded.length === packages.length ? 'verified' : 'blocked', 'real DSH packages loaded into a real cordis Context', `loaded=[${loaded.join(',')}]`);
+    for (const plugin of plugins) await ctx.plugin(plugin, {});
     if (!ctx.tools || !ctx.sessions || !ctx.llm) throw new Error('core services missing after load');
+    record('runtime-load', 'verified', 'real DSH packages and native registry loaded into a Cordis Context');
 
     const bodies = [];
-    const callIds = [];
     const toolDef = name => ({
       name,
       description: `${name} verification tool`,
@@ -938,19 +930,11 @@ async function runtimeChecks() {
       async execute() { bodies.push(name); return 'ok'; },
     });
     for (const name of agents) ctx.tools.register(toolDef(name));
-    const registered = ctx.tools.schemas().map(s => s.name);
+    const registered = readToolSchemas(ctx.tools).map(s => s.name);
     record('item 4', agents.every(name => registered.includes(name)) ? 'verified' : 'falsified',
       'real tool registry exposes the verification tools', `schemas=[${registered.slice(0, 12).join(',')}]`);
 
     const workDir = ensureDir(path.join(dir, 'work'));
-    const sessions = {};
-    for (const [id, modeId] of [['verify-standard', 'standard'], ['verify-minimal', 'minimal'], ['verify-switch', 'standard']]) {
-      sessions[id] = ctx.sessions.create(id, { meta: { cwd: workDir, agentPreset: modeId } });
-    }
-    record('runtime-sessions', sessions['verify-standard'].header?.agentPreset === 'standard' ? 'verified' : 'falsified',
-      'real sessions created with distinct agent presets',
-      Object.entries(sessions).map(([id, s]) => `${id}=${s.header?.agentPreset}`).join(' '));
-
     fs.writeFileSync(stateFile, JSON.stringify(baseState(), null, 2));
     const { apply, AGENT_PRESET_ID } = await import(pathToFileURL(path.join(REPO, 'index.mjs')).href);
     const facade = {
@@ -979,9 +963,18 @@ async function runtimeChecks() {
     }
     ctx.llm.registerAdapter(['mock'], new Adapter());
 
+    const sessionAgents = new Map();
+    for (const [id, agentPreset] of [['verify-standard', 'standard'], ['verify-minimal', 'minimal'], ['verify-switch', 'standard']]) {
+      const agent = await createRuntimeAgent(ctx, id, { provider: 'mock', model: 'mock', cwd: workDir }, { cwd: workDir, agentPreset });
+      sessionAgents.set(id, agent);
+    }
+    record('runtime-sessions', ctx.sessions.get('verify-standard')?.header?.agentPreset === 'standard' &&
+      ctx.sessions.get('verify-minimal')?.header?.agentPreset === 'minimal' ? 'verified' : 'falsified',
+    'real sessions created with distinct agent presets');
+
     const request = async sessionId => {
       const before = calls.length;
-      const schemas = ctx.tools.schemas(sessions[sessionId]);
+      const schemas = readToolSchemas(ctx.tools, sessionAgents.get(sessionId));
       const stream = ctx.llm.stream({
         provider: 'mock', model: 'mock', sessionId,
         messages: [llm.createUserMessage({ content: [{ type: 'text', text: 'ping' }], source: { kind: 'user' } })],
@@ -1050,23 +1043,16 @@ async function runtimeChecks() {
     // guard parity
     setState(state => { state.modeToolSelections = { standard: { kind: 'preset', presetId: 'p-readonly' } }; });
     await request('verify-standard'); // refresh the policy snapshot the guard closes over
-    let agent;
-    let guardTargetLabel = 'session-probe(standard)';
-    try {
-      agent = await ctx.agentLoop.create('verify-agent', { provider: 'mock', model: 'mock', cwd: workDir }, { agentPreset: 'standard' });
-      guardTargetLabel = `agentLoop(${agent.session?.header?.agentPreset})`;
-    } catch (error) {
-      record('item 4', 'blocked', 'real agentLoop.create failed; falling back to a session-scoped guard probe', String(error?.message ?? error));
-    }
-    const guardTarget = agent ?? { session: sessions['verify-standard'] };
+    const guardTarget = sessionAgents.get('verify-standard');
+    const guardTargetLabel = 'agent(standard)';
     bodies.length = 0;
-    const denied = await ctx.tools.execute({ callId: 'verify-call-1', name: 'verify_beta', arguments: {}, agent: guardTarget, signal: new AbortController().signal });
+    const denied = await executeVerificationTool(ctx.tools, { callId: 'verify-call-1', name: 'verify_beta', arguments: {}, agent: guardTarget, signal: new AbortController().signal });
     const deniedText = JSON.stringify(denied);
     record('item 4', denied?.isError === true && /关闭/.test(deniedText) && bodies.length === 0 ? 'verified' : 'falsified',
       'execution guard rejects a tool disabled by the active mode preset',
       `target=${guardTargetLabel} isError=${denied?.isError} bodyRan=${bodies.length} result=${deniedText.slice(0, 300)}`);
     bodies.length = 0;
-    const allowed = await ctx.tools.execute({ callId: 'verify-call-2', name: 'verify_alpha', arguments: {}, agent: guardTarget, signal: new AbortController().signal });
+    const allowed = await executeVerificationTool(ctx.tools, { callId: 'verify-call-2', name: 'verify_alpha', arguments: {}, agent: guardTarget, signal: new AbortController().signal });
     record('item 4', allowed?.isError !== true && bodies.length === 1 && bodies[0] === 'verify_alpha' ? 'verified' : 'falsified',
       'an enabled tool still executes through the real registry',
       `target=${guardTargetLabel} isError=${allowed?.isError} bodyRan=[${bodies.join(',')}]`);
@@ -1135,7 +1121,6 @@ async function runtimeChecks() {
       'dangling preset selection falls back to the mode flat policy (no accidental tool widening)',
       `tools=[${dangling.tools.join(',')}] expectedFlatPolicy=alpha:false,beta:undefined,gamma:undefined`);
 
-    if (agent) await agent[Symbol.asyncDispose]?.();
   } catch (error) {
     record('runtime', 'blocked', 'runtime harness aborted', `${error?.stack ?? error}`);
   } finally {
@@ -1159,11 +1144,9 @@ async function localHttpChecks() {
   let ctx;
   let server;
   try {
-    const { Context } = await loadDsh('cordis');
+    const { Context, plugins } = await loadRuntimeHost(APP_NM);
     ctx = new Context();
-    for (const [name, config] of [['dsh-llm', {}], ['dsh-session', {}], ['dsh-session-projection', {}], ['dsh-system-prompt', {}], ['dsh-tools', {}], ['dsh-agent', {}], ['dsh-agent-loop', { agents: [] }]]) {
-      await ctx.plugin((await loadDsh(name)).default, config);
-    }
+    for (const plugin of plugins) await ctx.plugin(plugin, {});
     for (const name of ['verify_alpha', 'verify_beta']) {
       ctx.tools.register({
         name,
@@ -1174,8 +1157,12 @@ async function localHttpChecks() {
       });
     }
     const workDir = ensureDir(path.join(dir, 'work'));
-    const sessionIds = ['verify-standard', 'verify-minimal'].map((id, index) =>
-      ctx.sessions.create(id, { meta: { cwd: workDir, agentPreset: index === 0 ? 'standard' : 'minimal' } }).id);
+    const sessionIds = ['verify-standard', 'verify-minimal'];
+    for (const [index, sessionId] of sessionIds.entries()) {
+      await createRuntimeAgent(ctx, sessionId, { cwd: workDir }, {
+        cwd: workDir, agentPreset: index === 0 ? 'standard' : 'minimal',
+      });
+    }
     const routes = new Map();
     const webServer = { register(entry) { routes.set(entry.path, entry.handler); return () => routes.delete(entry.path); } };
     const agentPresets = {
@@ -1234,7 +1221,7 @@ async function main() {
     return;
   }
   const baselineFile = path.join(TEMP_ROOT, 'host-baseline-tools.json');
-  if (['api', 'runtime', 'all', 'revision'].includes(command)) revisionChecks();
+  if (['api', 'all', 'revision'].includes(command)) revisionChecks();
   if (command === 'revision') { finish('revision'); return; }
 
   if (command === 'baseline') {
@@ -1297,7 +1284,7 @@ async function main() {
   const failed = results.filter(r => r.verdict === 'falsified');
   const blocked = results.filter(r => r.verdict === 'blocked');
   say(`falsified=${failed.length} blocked=${blocked.length} report=${report}`);
-  if (failed.length > 0) process.exitCode = 1;
+  if (failed.length > 0 || (command === 'runtime' && blocked.length > 0)) process.exitCode = 1;
 }
 
 main().catch(error => {

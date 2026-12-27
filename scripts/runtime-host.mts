@@ -24,3 +24,11 @@ export async function loadRuntimeHost(root: string) {
   ];
   return { Context, llm, plugins: modules.map(module => module.default ?? module) };
 }
+
+/** Start a sandbox session on the current registry, with a fallback for older DSH installations. */
+export async function createRuntimeAgent(ctx: any, sessionId: string, agentOptions: object, meta: object) {
+  if (typeof ctx.agents?.create === 'function') {
+    return (await ctx.agents.create({ sessionId, agentOptions, meta })).agent;
+  }
+  return ctx.agentLoop.create(sessionId, agentOptions, meta);
+}

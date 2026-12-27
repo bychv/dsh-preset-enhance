@@ -152,7 +152,8 @@ test('PTC consumption requires the matching successful program and expires on in
   const dispatch = () => tool.execute({ content: 'reply' }, { parent: {}, rootCallId: 'root', callId: 'inner' });
   const history = [{ role: 'assistant' }, { role: 'tool', toolCallId: 'root' }];
   assert.equal(await dispatch(), 'reply');
-  assert.equal(manager.takeReply(agent, history), 'reply');
+  const withContext = [...history, ...['time-context', 'skill-catalog'].map(kind => ({ role: 'user', source: { kind } }))];
+  assert.equal(manager.takeReply(agent, withContext), 'reply');
   assert.equal(manager.takeReply(agent, history), undefined);
   for (const tail of [[{ ...history[1], isError: true }], [{ role: 'tool', toolCallId: 'other' }],
     [history[1], { role: 'user' }], [history[1], { role: 'tool', toolCallId: 'other' }]]) {

@@ -181,6 +181,8 @@ test('chat floors ignore tool plumbing and share one floor across a split assist
     { id: 't1', role: 'tool', content: [{ type: 'text', text: 'tool output' }], source: { kind: 'tool' } },
     { id: 'a2', role: 'assistant', content: [{ type: 'text', text: 'answer' }] },
     { id: 'u2', role: 'user', content: [{ type: 'text', text: 'second' }] },
+    ...['time-context', 'skill-catalog'].map(kind =>
+      ({ id: kind, role: 'user', source: { kind }, content: [{ type: 'text', text: kind }] })),
   ];
   const depths = buildChatDepths(history);
   assert.equal(depths.get('u2'), 0);
@@ -190,6 +192,8 @@ test('chat floors ignore tool plumbing and share one floor across a split assist
   assert.equal(depths.get('u1'), 2);
   assert.equal(depths.has('sys'), false);
   assert.equal(depths.has('t1'), false);
+  assert.equal(depths.has('time-context'), false);
+  assert.equal(depths.has('skill-catalog'), false);
 });
 
 test('only real chat text is a regex target', () => {

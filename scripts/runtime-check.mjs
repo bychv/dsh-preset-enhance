@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { loadRuntimeHost } from './runtime-host.mts';
+import { createRuntimeAgent, loadRuntimeHost } from './runtime-host.mts';
 import { AGENT_PRESET_ID, apply } from '../index.mjs';
 import { PresetStore } from '../lib/store.mjs';
 
@@ -37,9 +37,7 @@ try {
     { dataFile: file, agentPresetRoot: join(dir, '.agent-presets') });
   const agentOptions = { provider: 'mock', model: 'mock', cwd: dir };
   const meta = { cwd: dir, agentPreset: AGENT_PRESET_ID };
-  const agent = typeof ctx.agents?.create === 'function'
-    ? (await ctx.agents.create({ sessionId: 'preset-runtime', agentOptions, meta })).agent
-    : await ctx.agentLoop.create('preset-runtime', agentOptions, meta);
+  const agent = await createRuntimeAgent(ctx, 'preset-runtime', agentOptions, meta);
   for (const text of ['first', 'second']) {
     agent.followup(createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } }));
     await agent.whenIdle();
