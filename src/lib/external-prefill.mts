@@ -1,4 +1,4 @@
-import { isUserAuthored } from './compaction.mjs';
+import { isHostContext, isUserAuthored } from './compaction.mjs';
 import type { PluginContext, StreamOptions } from '../host-types.mjs';
 import type { ConversationTextMessageV1, PrefillContextV1 } from '../template-api.mjs';
 import type { HostMessage } from './types.mjs';
@@ -54,12 +54,12 @@ function plainText(text: string): string {
   return (result + (open.length ? '' : text.slice(start))).trim();
 }
 
-const NON_DIALOGUE_SOURCES = new Set(['plugin', 'system-prompt', 'runtime-context', 'tool', 'developer', 'compact-checkpoint']);
+const NON_DIALOGUE_SOURCES = new Set(['plugin', 'tool', 'developer', 'compact-checkpoint']);
 
 export function projectConversationMessage(message: HostMessage): ConversationTextMessageV1 | undefined {
   const user = isUserAuthored(message);
   if (!user && message.role !== 'assistant') return;
-  if (NON_DIALOGUE_SOURCES.has(message.source?.kind ?? '') ||
+  if (isHostContext(message) || NON_DIALOGUE_SOURCES.has(message.source?.kind ?? '') ||
       message.content?.some(block => block.type === 'tool-call' || block.type === 'tool-result')) return;
   const text = plainText((message.content ?? []).filter(block => block.type === 'text').map(block => block.text ?? '').join('\n'));
   return { role: user ? 'user' : 'assistant', text };

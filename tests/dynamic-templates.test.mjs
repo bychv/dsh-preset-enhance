@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createTemplateRegistry } from '../lib/template-registry.mjs';
 import { prepareDynamicTemplates } from '../lib/dynamic-templates.mjs';
 import { selectTemplate, templateFingerprint } from '../lib/template-bindings.mjs';
+import { conversationText } from '../lib/external-prefill.mjs';
 import { compilePreset } from '../lib/preset.mjs';
 
 const user = text => ({ id: text, role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' } });
@@ -38,28 +39,35 @@ test('dynamic data is evaluated per request and remains literal; all inputs are 
   } finally { f.registry.close(); }
 });
 
-test('latest-user and history resolvers skip runtime context even after attachment-only input', async () => {
+test('latest-user and history resolvers skip DSH context even after attachment-only input', async () => {
   const image = { type: 'image', attachment: { attachmentId: 'example-image' } };
   const latest = { ...user('latest'), content: [image] };
-  const context = { ...user('runtime'), source: { kind: 'runtime-context', form: 'snapshot' } };
-  const history = [user('previous text'), latest, context];
-  for (const input of ['latest-user', 'history']) {
+  const contexts = ['runtime-context', 'skill-catalog', 'time-context'].map(kind =>
+    ({ ...user(kind), source: { kind, form: 'snapshot' } }));
+  const history = [user('previous text'), latest, ...contexts];
+  for (const input of ['latest-user', 'history', 'conversation-text']) {
     let received;
     const f = fixture(ctx => { received = ctx; return 'ok'; }, { dynamic: { resolverId: 'read', input } });
     try {
       await prepareDynamicTemplates(f.registry, f.preset, history, { purpose: 'request' });
-      assert.equal(received.latestUser.id, latest.id);
-      assert.deepEqual(received.latestUser.content, [image]);
+      if (input === 'conversation-text') {
+        assert.equal(received.latestUser, undefined);
+        assert.deepEqual(received.conversationText, [{ role: 'user', text: 'previous text' }]);
+      } else {
+        assert.equal(received.latestUser.id, latest.id);
+        assert.deepEqual(received.latestUser.content, [image]);
+      }
       assert.equal(received.userText, '');
       if (input === 'history') {
         assert.equal(received.latestUser, received.history[1], 'keep identity for depth-based patching');
-        assert.equal(received.history[2].source.kind, 'runtime-context');
+        assert.deepEqual(received.history.slice(2), contexts);
       } else assert.equal(received.history, undefined);
-      await prepareDynamicTemplates(f.registry, f.preset, [context], { purpose: 'preview' });
+      await prepareDynamicTemplates(f.registry, f.preset, contexts, { purpose: 'preview' });
       assert.equal(received.latestUser, undefined);
       assert.equal(received.userText, '');
     } finally { f.registry.close(); }
   }
+  assert.deepEqual(conversationText(history, 1, 1024), [[]], 'prefill uses the image turn as the boundary');
 });
 
 test('invalid imported resolver config rejects before invoking the provider', async () => {

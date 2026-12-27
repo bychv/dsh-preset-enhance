@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readToolDefinitions } from './modes.mjs';
+import { isHostContext } from './compaction.mjs';
 import { getOrder } from './preset.mjs';
 import { runSPresetScript, scriptFunction } from './spreset-script.mjs';
 import type { AgentHandle, HostMessage, PluginContext } from '../host-types.mjs';
@@ -61,7 +62,7 @@ export function createSPresetTools(ctx: PluginContext, select: (agent: AgentHand
       // A failed program, an intervening user message or an unrelated call needs a real continuation.
       const last = messages.findLastIndex(m => m.role === 'assistant');
       if (last < 0) return;
-      const batch = messages.slice(last + 1).filter(m => m.role === 'tool' || (m.role === 'user' && m.source?.kind !== 'runtime-context'));
+      const batch = messages.slice(last + 1).filter(m => m.role === 'tool' || (m.role === 'user' && !isHostContext(m)));
       if (!batch.length || batch.some(m => m.role !== 'tool' || m.isError || !rows.some(r => r.root === m.toolCallId))) return;
       if (rows.some(r => !enabled(agent, r.name) || !batch.some(m => m.toolCallId === r.root))) return;
       return rows.map(r => r.text).join('\n');
